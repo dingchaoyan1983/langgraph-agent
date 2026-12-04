@@ -5,7 +5,7 @@ import pytest
 
 from fakes import FakeModel, ai
 from lgagent import sessions as sessions_module
-from lgagent.engine import Engine, SessionBusy, WrongUser
+from lgagent.engine import Engine, InvalidSessionId, InvalidUserId, SessionBusy, WrongUser
 from lgagent.sessions import InvalidCursor
 
 USER = "alice"
@@ -182,3 +182,22 @@ async def test_one_session_that_cannot_be_read_does_not_stop_the_engine_from_ope
     async with Engine.open(db, hello()) as engine:
         assert await listed(engine) == ["good"]
     assert any("could not register session bad" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_session_is_owned_only_by_the_user_it_was_registered_for(db):
+    async with Engine.open(db, hello()) as engine:
+        await say(engine, "s1")
+        created = await engine.create_session(user_id=USER)
+        assert await engine.owns("s1", user_id=USER) and await engine.owns(created, user_id=USER)
+        assert not await engine.owns("s1", user_id="bob")
+        assert not await engine.owns("unknown", user_id=USER)
+        await engine._sessions.delete("s1")  # a conversation nobody is recorded as owning
+        assert not await engine.owns("s1", user_id=USER)
+
+
+async def test_owns_still_refuses_malformed_ids(db):
+    async with Engine.open(db, hello()) as engine:
+        with pytest.raises(InvalidSessionId):
+            await engine.owns("s1:t1", user_id=USER)
+        with pytest.raises(InvalidUserId):
+            await engine.owns("s1", user_id="a/b")

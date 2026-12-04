@@ -84,7 +84,7 @@ async def test_a_session_can_be_deleted(db):
     async with serving(db, hello()) as (http, _):
         await http.post("/sessions/s1/messages", json={"text": "hi"})
         assert (await http.delete("/sessions/s1")).status_code == 204
-        assert (await http.get("/sessions/s1/messages")).json()["messages"] == []
+        assert (await http.get("/sessions/s1/messages")).status_code == 404  # gone, like a Session that never was
         assert (await http.get("/sessions")).json()["sessions"] == []
 
 

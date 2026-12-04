@@ -63,7 +63,8 @@ async def test_the_history_of_a_session(db):
 
 async def test_a_session_nobody_used_has_an_empty_history(db):
     async with serving(db, hello()) as (http, _):
-        assert (await http.get("/sessions/nope/messages")).json() == {"messages": [], "form": None, "interrupted": False}
+        session = (await http.post("/sessions")).json()["session_id"]
+        assert (await http.get(f"/sessions/{session}/messages")).json() == {"messages": [], "form": None, "interrupted": False}
 
 
 async def test_another_user_gets_not_found_and_learns_nothing(db):
@@ -196,15 +197,16 @@ async def test_an_answer_that_does_not_fit_the_form_is_refused_and_the_form_stay
     "path, body, error",
     [
         ("/sessions/s1/messages", {"text": "again"}, "a form is waiting for an answer"),
-        ("/sessions/s2/form/reply", {"answer": {}}, "no form is waiting for an answer"),
-        ("/sessions/s2/form/cancel", {}, "no form is waiting for an answer"),
-        ("/sessions/s2/resume", None, "nothing to resume"),
+        ("/sessions/{other}/form/reply", {"answer": {}}, "no form is waiting for an answer"),
+        ("/sessions/{other}/form/cancel", {}, "no form is waiting for an answer"),
+        ("/sessions/{other}/resume", None, "nothing to resume"),
     ],
 )
 async def test_a_request_the_session_cannot_take_is_a_conflict(db, path, body, error):
     async with serving(db, form_model()) as (http, _):
         await http.post("/sessions/s1/messages", json={"text": "go"})
-        response = await http.post(path, json=body)
+        other = (await http.post("/sessions")).json()["session_id"]  # a Session with no form and nothing to resume
+        response = await http.post(path.format(other=other), json=body)
         assert (response.status_code, response.json()) == (409, {"error": error})
 
 
@@ -238,7 +240,8 @@ async def test_a_second_client_can_follow_a_run_from_its_start(db):
 
 async def test_following_a_session_without_a_run_just_ends(db):
     async with serving(db, hello()) as (http, _):
-        assert frames(await http.get("/sessions/s1/events")) == [{"type": "run.done", "data": {}}]
+        session = (await http.post("/sessions")).json()["session_id"]
+        assert frames(await http.get(f"/sessions/{session}/events")) == [{"type": "run.done", "data": {}}]
 
 
 async def test_a_failing_run_ends_the_stream_with_the_type_of_the_error(db):
@@ -325,5 +328,6 @@ async def test_a_response_that_is_dropped_closes_the_source_behind_it():
 @pytest.mark.parametrize("path", ["/sessions/s1/form/reply", "/sessions/s1/form/cancel", "/mcp/demo/authorize/complete"])
 async def test_routes_that_take_small_bodies_refuse_large_ones(db, path):
     async with serving(db, hello()) as (http, _):
+        await http.post("/sessions/s1/messages", json={"text": "hi"})  # the Session has to exist for its routes to be reached
         response = await http.post(path, json={"answer": {"x": "y" * 70_000}, "message": "y" * 70_000, "callback_url": "y" * 70_000})
         assert (response.status_code, response.json()) == (413, {"error": "the body is too large"})

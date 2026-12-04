@@ -264,6 +264,13 @@ class Engine:
         await self._check_user(session_id, user_id)
         return session_id not in self._runs and bool(await self._unanswered_calls(session_id))
 
+    async def owns(self, session_id: str, *, user_id: str) -> bool:
+        """Whether the Session is registered to this user. A Session nobody is recorded as owning, one that does not exist and one that belongs to somebody else all give False."""
+        self._require_valid_id(user_id)
+        if not _ID.fullmatch(session_id):
+            raise InvalidSessionId(session_id)
+        return await self._sessions.owner(session_id) == user_id
+
     async def create_session(self, *, user_id: str) -> str:
         """A new, empty Session that belongs to the user, so nobody else can take its id."""
         self._require_valid_id(user_id)

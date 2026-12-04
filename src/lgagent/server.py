@@ -185,6 +185,18 @@ def create_app(engine: Engine) -> Starlette:
     # What the most files a message may carry come to in base64, plus room for the rest of the JSON.
     body_limit = engine.max_attachments * engine.max_attachment_bytes * 4 // 3 + 64 * 1024
 
+    def own(handler):
+        """Like `_guarded`, for a route on an existing Session: one that is not the caller's is not found, whether it is somebody else's or nobody's."""
+
+        @_guarded
+        async def wrapper(request: Request, user_id: str) -> Response:
+            session_id = request.path_params["session_id"]
+            if not await engine.owns(session_id, user_id=user_id):
+                raise SessionNotFound(session_id)
+            return await handler(request, user_id)
+
+        return wrapper
+
     async def health(request: Request) -> Response:
         return JSONResponse({"status": "ok"})
 
@@ -206,19 +218,19 @@ def create_app(engine: Engine) -> Starlette:
         await engine.delete_session(request.path_params["session_id"], user_id=user_id)
         return Response(status_code=204)
 
-    @_guarded
+    @own
     async def interrupt(request: Request, user_id: str) -> Response:
         await engine.interrupt(request.path_params["session_id"], user_id=user_id)
         return Response(status_code=204)
 
-    @_guarded
+    @own
     async def download(request: Request, user_id: str) -> Response:
         params = request.path_params
         stored = await engine.attachment(params["session_id"], params["attachment_id"], user_id=user_id)
         headers = {"Content-Disposition": _content_disposition("attachment", stored.name), "X-Content-Type-Options": "nosniff"}
         return Response(stored.data, media_type=stored.mime, headers=headers)
 
-    @_guarded
+    @own
     async def preview(request: Request, user_id: str) -> Response:
         params = request.path_params
         stored = await engine.attachment(params["session_id"], params["attachment_id"], user_id=user_id)
@@ -229,7 +241,7 @@ def create_app(engine: Engine) -> Starlette:
         headers = {"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff", "X-Preview-Truncated": str(cut).lower()}
         return Response(data, media_type=stored.mime, headers=headers)
 
-    @_guarded
+    @own
     async def history(request: Request, user_id: str) -> Response:
         session_id = request.path_params["session_id"]
         messages = await engine.messages(session_id, user_id=user_id)
@@ -241,7 +253,7 @@ def create_app(engine: Engine) -> Starlette:
             }
         )
 
-    @_guarded
+    @own
     async def subagent_history(request: Request, user_id: str) -> Response:
         params = request.path_params
         messages = await engine.subagent_messages(params["session_id"], params["subagent_id"], user_id=user_id)
@@ -258,25 +270,25 @@ def create_app(engine: Engine) -> Starlette:
             raise BadRequest("text or attachments are required")
         return await _sse(engine.send(request.path_params["session_id"], text, user_id=user_id, attachments=files))
 
-    @_guarded
+    @own
     async def resume(request: Request, user_id: str) -> Response:
         return await _sse(engine.resume(request.path_params["session_id"], user_id=user_id))
 
-    @_guarded
+    @own
     async def reply(request: Request, user_id: str) -> Response:
         answer = (await _json_body(request, SMALL_BODY)).get("answer")
         if not isinstance(answer, dict):
             raise BadRequest("answer must be a JSON object")
         return await _sse(engine.reply(request.path_params["session_id"], answer, user_id=user_id))
 
-    @_guarded
+    @own
     async def cancel_form(request: Request, user_id: str) -> Response:
         message = (await _json_body(request, SMALL_BODY, optional=True)).get("message")
         if message is not None and not isinstance(message, str):
             raise BadRequest("message must be a string")
         return await _sse(engine.cancel(request.path_params["session_id"], message, user_id=user_id))
 
-    @_guarded
+    @own
     async def follow(request: Request, user_id: str) -> Response:
         return await _sse(engine.subscribe(request.path_params["session_id"], user_id=user_id))
 
