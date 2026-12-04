@@ -1,4 +1,6 @@
+import asyncio
 import json
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from langchain_core.messages import ToolMessage
@@ -151,3 +153,32 @@ async def test_pending_authorizations_end_with_the_engine(db, root, oauth_url):
         pool = engine._catalog._pool
         connection = pool._attempts[("alice", "demo")][1]
     assert pool._attempts == {} and connection.task.done()
+
+
+async def test_a_callback_without_a_user_completes_the_authorization_its_state_belongs_to(db, root, oauth_url):
+    write_mcp(root, "global", {"demo": oauth_entry(oauth_url)})
+    async with Engine.open(db, calling_whoami(), root=root) as engine:
+        alice_url, bob_url = await asyncio.gather(engine.mcp_authorize("alice", "demo"), engine.mcp_authorize("bob", "demo"))
+        assert alice_url != bob_url
+        await engine.mcp_complete_callback(await approve(bob_url))
+        assert statuses(await engine.mcp_status("bob")) == {"demo": "connected"}
+        assert statuses(await engine.mcp_status("alice")) == {"demo": "needs_auth"}
+
+
+@pytest.mark.parametrize("query", ["code=x&state=nope", "code=x", "state=nope", ""])
+async def test_a_callback_nobody_is_waiting_for_is_refused(db, root, oauth_url, query):
+    write_mcp(root, "global", {"demo": oauth_entry(oauth_url)})
+    async with Engine.open(db, calling_whoami(), root=root) as engine:
+        await engine.mcp_authorize("alice", "demo")
+        with pytest.raises(AuthFailed, match="no authorization in progress"):
+            await engine.mcp_complete_callback(f"http://127.0.0.1:8765/callback?{query}")
+        assert ("alice", "demo") in engine._catalog._pool._attempts
+
+
+async def test_a_refusal_from_the_server_arrives_through_the_state(db, root, oauth_url):
+    write_mcp(root, "global", {"demo": oauth_entry(oauth_url)})
+    async with Engine.open(db, calling_whoami(), root=root) as engine:
+        state = parse_qs(urlsplit(await engine.mcp_authorize("alice", "demo")).query)["state"][0]
+        with pytest.raises(AuthFailed, match="the server refused: access_denied"):
+            await engine.mcp_complete_callback(f"http://127.0.0.1:8765/callback?error=access_denied&state={state}")
+        assert engine._catalog._pool._attempts == {}

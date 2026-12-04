@@ -602,6 +602,9 @@ dependencies = [
     { name = "langgraph-checkpoint-sqlite" },
     { name = "mcp" },
     { name = "pyyaml" },
+    { name = "sse-starlette" },
+    { name = "starlette" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -618,6 +621,9 @@ requires-dist = [
     { name = "langgraph-checkpoint-sqlite", specifier = ">=3.1" },
     { name = "mcp", specifier = ">=1.30,<2" },
     { name = "pyyaml", specifier = ">=6.0.4" },
+    { name = "sse-starlette", specifier = ">=3.0" },
+    { name = "starlette", specifier = ">=1.0" },
+    { name = "uvicorn", specifier = ">=0.40" },
 ]
 
 [package.metadata.requires-dev]

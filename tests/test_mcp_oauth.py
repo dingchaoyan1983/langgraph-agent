@@ -9,7 +9,7 @@ from mcp.client.auth import OAuthFlowError
 
 from lgagent.mcp_config import McpServer
 from lgagent.mcp_credentials import CredentialStore
-from lgagent.mcp_oauth import NeedsAuth, build_auth, refuse_callback, refuse_redirect, seed_client
+from lgagent.mcp_oauth import NeedsAuth, build_auth, refuse_callback, refuse_redirect, seed_client, state_of
 from oauth_helpers import approve
 
 REDIRECT = "http://127.0.0.1:8765/callback"
@@ -104,3 +104,16 @@ async def test_without_a_client_id_a_server_that_forbids_registration_fails(pres
     server = demo(preset_client_only_url)
     with pytest.raises(BaseException):
         await connect(server, auth_for(store, server, *interactive({})))
+
+
+@pytest.mark.parametrize(
+    "url, state",
+    [
+        ("http://127.0.0.1:8765/callback?code=a&state=s1", "s1"),
+        ("http://127.0.0.1:8765/callback?code=a", None),
+        ("http://127.0.0.1:8765/callback?state=", None),
+        ("not a url", None),
+    ],
+)
+def test_the_state_of_a_url(url, state):
+    assert state_of(url) == state

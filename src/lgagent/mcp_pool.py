@@ -19,6 +19,7 @@ from .mcp_oauth import (
     refuse_callback,
     refuse_redirect,
     seed_client,
+    state_of,
 )
 
 logger = logging.getLogger(__name__)
@@ -272,6 +273,14 @@ class McpPool:
             raise AuthFailed(f"authorization failed: {_reason(err)}") from None
         self._drop(user_id, name, connection)
         await self._install(key, connection)
+
+    async def complete_by_state(self, callback_url: str) -> None:
+        """Like `complete`, for a browser that came back on its own: the one-time `state` in the URL tells whose authorization it is."""
+        state = state_of(callback_url)
+        for (user_id, name), (attempt, _, _) in list(self._attempts.items()):
+            if state and attempt.state == state:
+                return await self.complete(user_id, name, callback_url)
+        raise AuthFailed("no authorization in progress")
 
     async def cancel(self, user_id: str, name: str) -> None:
         entry = self._attempts.pop((user_id, name), None)

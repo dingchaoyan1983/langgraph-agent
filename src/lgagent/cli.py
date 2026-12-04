@@ -8,7 +8,7 @@ from langgraph.errors import GraphRecursionError
 
 from . import events
 from .catalog import McpStatus, UnknownServer
-from .engine import Engine, InvalidUserId, NothingToResume, WrongUser
+from .engine import Engine, InvalidSessionId, InvalidUserId, NothingToResume, WrongUser
 from .events import MCP_NEEDS_AUTH, TASK_LIFECYCLE
 from .forms import FormField, InvalidAnswer
 from .mcp_oauth import AuthFailed
@@ -132,7 +132,7 @@ async def main(session_id: str, user_id: str) -> None:
         try:
             if await engine.interrupted(session_id, user_id=user_id):
                 print("! The last run was interrupted. /resume continues it; sending a message abandons it.")
-        except (WrongUser, InvalidUserId) as err:
+        except (WrongUser, InvalidUserId, InvalidSessionId) as err:
             print(f"! {type(err).__name__}: {err}")
             return
         while True:
@@ -178,5 +178,9 @@ def parse_args(argv: list[str]) -> tuple[str, str]:
 
 
 def run() -> None:
+    if sys.argv[1:2] == ["serve"]:  # shortcut: a Session cannot be named "serve" on the command line; give it another name
+        from .server import run as serve
+
+        return serve(sys.argv[2:])
     logging.basicConfig(level=logging.WARNING)
     asyncio.run(main(*parse_args(sys.argv[1:])))

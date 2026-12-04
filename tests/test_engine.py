@@ -9,6 +9,7 @@ from fakes import FakeModel, ai, calls, is_subagent
 from lgagent.engine import (
     Engine,
     FormPending,
+    InvalidSessionId,
     InvalidUserId,
     NoPendingForm,
     NothingToResume,
@@ -424,6 +425,30 @@ async def test_a_malformed_user_id_is_rejected(db, bad):
             await engine.messages("s1", user_id=bad)
         with pytest.raises(InvalidUserId):
             await drain(engine.send("s1", "hi", user_id=bad))
+
+
+@pytest.mark.parametrize("bad", ["", "s1:c1", "a/b", "..", "a b", "x" * 65])
+async def test_a_malformed_session_id_is_rejected(db, bad):
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("hello"))) as engine:
+        with pytest.raises(InvalidSessionId):
+            await engine.messages(bad, user_id=USER)
+        with pytest.raises(InvalidSessionId):
+            await drain(engine.send(bad, "hi", user_id=USER))
+
+
+async def test_another_user_cannot_reach_a_subagent_thread_through_a_session_id(db):
+    def respond(messages):
+        if is_subagent(messages):
+            return ai("sub done")
+        if isinstance(messages[-1], ToolMessage):
+            return ai("done")
+        return calls(("c1", "Task", {"description": "x", "prompt": "p"}))
+
+    async with Engine.open(db, FakeModel(respond=respond)) as engine:
+        await drain(engine.send("s1", "go", user_id=USER))
+        assert (await engine.subagent_messages("s1", "c1", user_id=USER))[-1].text == "sub done"
+        with pytest.raises(InvalidSessionId):
+            await engine.messages("s1:c1", user_id="bob")
 
 
 async def test_a_wrong_user_is_not_logged_as_a_failed_run(db, caplog):

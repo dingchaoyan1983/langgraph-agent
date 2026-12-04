@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from urllib.parse import parse_qs, urlsplit
 
 from mcp.client.auth import OAuthClientProvider
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
@@ -8,6 +9,10 @@ from .mcp_config import McpServer
 from .mcp_credentials import UserTokenStorage
 
 GRANT_TYPES = ["authorization_code", "refresh_token"]
+
+
+def state_of(url: str) -> str | None:
+    return parse_qs(urlsplit(url).query).get("state", [None])[0]
 
 
 class NeedsAuth(Exception):
@@ -25,10 +30,12 @@ class Attempt:
         loop = asyncio.get_running_loop()
         self.url: asyncio.Future[str] = loop.create_future()
         self.callback: asyncio.Future[tuple[str, str]] = loop.create_future()
+        self.state: str | None = None
         self._ttl = ttl
 
     async def redirect(self, url: str) -> None:
         if not self.url.done():
+            self.state = state_of(url)
             self.url.set_result(url)
 
     async def wait_callback(self) -> tuple[str, str]:

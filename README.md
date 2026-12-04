@@ -6,6 +6,7 @@
 uv sync
 $env:DMXAPI_API_KEY = "..."
 uv run lgagent [session_id] [--user <id>]   # 相同 session_id 会接着上次的对话
+uv run lgagent serve [--host 127.0.0.1] [--port 8000] [--public-url URL]   # HTTP 服务，见下文
 uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 ```
 
@@ -25,7 +26,7 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 
 ## 用户、Skill 与 MCP
 
-引擎按 `user_id` 隔离 MCP 和 Skill，但不核验身份，由调用方负责。所有 `Engine` 方法都要传关键字参数 `user_id`（只能含 `A-Za-z0-9_-`，最长 64 个字符）。Session 在第一次 `send` 时绑定用户，别的用户访问它会得到 `WrongUser`。CLI 用 `--user <id>`，默认 `default`。
+引擎按 `user_id` 隔离 MCP 和 Skill，但不核验身份，由调用方负责。所有 `Engine` 方法都要传关键字参数 `user_id`（只能含 `A-Za-z0-9_-`，最长 64 个字符）。`session_id` 同样只能含这些字符，因为 Subagent 的线程 id 是 `{session_id}:{subagent_id}`，带 `:` 的 session id 会让别的用户碰到它；不合法的得到 `InvalidSessionId`。Session 在第一次 `send` 时绑定用户，别的用户访问它会得到 `WrongUser`。CLI 用 `--user <id>`，默认 `default`。
 
 `Engine.open(..., root=目录)` 按下面的结构读取（CLI 用环境变量 `LG_ROOT`，默认 `./agent-data`），每次 `send` / `reply` / `cancel` / `resume` 开始前重新读一次，改了文件下一个 Run 就生效。同名时个人优先。
 
@@ -57,10 +58,38 @@ agent-data/
 **OAuth**：服务配置里写 `"oauth": true`（只能用于 `streamable_http`），可选 `"scope"`；服务不支持动态注册客户端时，写 `"oauth": {"client_id": "...", "client_secret": "..."}`（`client_secret` 可省略）。授权由用户在 Run 之外完成，见 `docs/adr/0001-mcp-oauth-authorization-outside-the-run.md`：
 
 1. `/auth <服务名>`（引擎里是 `mcp_authorize`）打印一个授权地址；用户在浏览器里打开并同意。
-2. 浏览器会被重定向到 `LG_OAUTH_REDIRECT_URI`（默认 `http://127.0.0.1:8765/callback`），那里没有服务在监听，页面打不开是正常的。把此时地址栏里的**完整地址**粘贴回来（引擎里是 `mcp_complete`）。
+2. 浏览器会被重定向到 `LG_OAUTH_REDIRECT_URI`（默认 `http://127.0.0.1:8765/callback`），那里没有服务在监听，页面打不开是正常的。把此时地址栏里的**完整地址**粘贴回来（引擎里是 `mcp_complete`）。HTTP 服务下浏览器会自己回到 `/oauth/callback`，不需要粘贴，见下文。
 3. 凭据（令牌和注册的客户端）按（用户，服务名，服务 URL）存进引擎的 SQLite，其他用户读不到，重启后仍有效，过期会自动刷新。
 4. 没有凭据的服务，Run 里不会去连接，也看不到它的工具；每个这样的 Run 开头会发一条 `mcp.needs_auth` 事件（CLI 会提示 `/auth <服务名>`）。Run 中途凭据失效时，该次工具调用失败（最长等 `tool_timeout`，默认 120 秒）；下一个 Run 开头重连时发现被拒，才清掉凭据并发出 `mcp.needs_auth`。
 5. `/mcp` 列出你能用的服务和状态：`connected`、`idle`（凭据在，还没连接）、`needs_auth`、`failed`。
 6. 个人服务的每个 HTTP 请求（包括授权服务器的发现、注册、换令牌和重定向）都要满足"https 且公网地址"。
 
 限制：令牌以明文存放在 SQLite 里；没有"撤销授权"，重新授权会覆盖旧凭据；必须能用本地浏览器打开授权地址。
+
+## HTTP 服务
+
+`uv run lgagent serve` 把 Engine 暴露成 HTTP + SSE（`src/lgagent/server.py`）。它**信任 `X-User-Id` 请求头，不做认证、不做 TLS、不限请求体大小**：默认只监听 `127.0.0.1`，对外提供时要放在会做认证的网关后面，由网关写入这个头。`user_id` 和 `session_id` 的字符规则同上，不合法得到 400。
+
+| 请求 | 作用 |
+|---|---|
+| `GET /health` | 健康检查，不需要用户 |
+| `POST /sessions/{id}/messages` `{"text": "..."}` | 发消息，响应是这个 Run 的 SSE 流 |
+| `POST /sessions/{id}/form/reply` `{"answer": {...}}` | 回答待答 Form，响应是接着跑的 SSE 流 |
+| `POST /sessions/{id}/form/cancel` `{"message": "..."}`（可省略） | 取消待答 Form，响应同上 |
+| `POST /sessions/{id}/resume` | 续跑被打断的 Run，响应同上 |
+| `GET /sessions/{id}/events` | 从头接上正在进行的 Run（断线重连用）；没有 Run 时只有一条 `run.done` |
+| `GET /sessions/{id}/messages` | `{"messages": [...], "form": 待答 Form 或 null, "interrupted": bool}` |
+| `GET /sessions/{id}/subagents/{subagent_id}/messages` | 某个 Subagent 的完整过程 |
+| `GET /mcp` | `{"servers": [{"name", "personal", "oauth", "status"}]}` |
+| `POST /mcp/{name}/authorize` | `{"url": 授权地址或 null}`，null 表示已授权 |
+| `POST /mcp/{name}/authorize/complete` `{"callback_url": "..."}` | 手工粘贴回调地址完成授权，204 |
+| `DELETE /mcp/{name}/authorize` | 取消进行中的授权，204 |
+| `GET /oauth/callback` | 浏览器授权后被重定向到这里，不带用户头 |
+
+SSE 的每一帧是 `data: {"type": ..., "data": {...}}`，事件有：`text.delta {text}`、`tool.call {id, name, args}`、`tool.result {id, name, content, status}`、`form.requested {form_id, fields}`、`task.started` / `task.delta` / `task.tool_call` / `task.tool_result` / `task.finished` / `task.failed`（都带 Subagent 的 `id`）、`mcp.needs_auth {server}`，最后一帧是 `run.done {}` 或 `run.error {error: 异常类型名}`。Form 暂停时流以 `form.requested`、`run.done` 结束，回答后再用 `form/reply` 开一条新流。
+
+错误：401 缺 `X-User-Id`；400 id、请求体或答案不合法；404 不是你的 Session（与不存在的响应相同，不透露它存在）或没有这个 OAuth 服务；409 Session 正忙、有待答 Form、没有待答 Form、没有可续跑的 Run。这些都在流开始前返回；流开始后的失败以最后一帧 `run.error` 到达，HTTP 状态仍是 200。第一个事件产生之前不会发响应头（Run 正在加载 MCP 工具）。
+
+- 客户端断开不会取消 Run，用 `GET events` 接回；进程收到 Ctrl+C / SIGTERM 最多 5 秒内退出，进行中的 Run 被取消，之后可以 `resume`。
+- OAuth：授权地址里的重定向地址是 `{public-url}/oauth/callback`，`--public-url`（或环境变量 `LG_PUBLIC_URL`）默认 `http://127.0.0.1:<port>`，所以浏览器与服务不在同一台机器时必须设置它。浏览器回来时按 URL 里一次性的 `state` 找到对应的授权并完成，不需要用户头；回调页打不开时，仍可以用 `authorize/complete` 贴地址。改了 `public-url` 之后，已动态注册的旧客户端要手工清理（同 `LG_OAUTH_REDIRECT_URI`）。
+- 命令行里不能把 Session 命名为 `serve`。

@@ -87,5 +87,8 @@ class Catalog:
     async def complete(self, user_id: str, name: str, callback_url: str) -> None:
         await self._pool.complete(user_id, name, callback_url)
 
+    async def complete_callback(self, callback_url: str) -> None:
+        await self._pool.complete_by_state(callback_url)
+
     async def cancel(self, user_id: str, name: str) -> None:
         await self._pool.cancel(user_id, name)

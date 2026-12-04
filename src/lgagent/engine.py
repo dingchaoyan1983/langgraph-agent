@@ -45,10 +45,15 @@ class InvalidUserId(Exception):
     pass
 
 
+class InvalidSessionId(Exception):
+    pass
+
+
 # Mistakes by the caller: they reach the subscriber, but are not worth a log record.
-_CALLER_ERRORS = (FormPending, NoPendingForm, NothingToResume, InvalidAnswer, WrongUser, InvalidUserId)
-# The id ends up in file paths, so it must not be able to climb out of its folder.
-_USER_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_CALLER_ERRORS = (FormPending, NoPendingForm, NothingToResume, InvalidAnswer, WrongUser, InvalidUserId, InvalidSessionId)
+# A user id ends up in file paths, so it must not be able to climb out of its folder. A session id must not contain ":",
+# which joins it to a Subagent's id in that Subagent's thread: a thread has no owner, so another user could address it.
+_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class _Run:
@@ -141,11 +146,13 @@ class Engine:
 
     @staticmethod
     def _require_valid_id(user_id: str) -> None:
-        if not _USER_ID.fullmatch(user_id):
+        if not _ID.fullmatch(user_id):
             raise InvalidUserId(user_id)
 
     async def _check_user(self, session_id: str, user_id: str) -> None:
         self._require_valid_id(user_id)
+        if not _ID.fullmatch(session_id):
+            raise InvalidSessionId(session_id)
         # A starting Run has no checkpoint yet (its tools are still loading), so its owner is only known here.
         run = self._runs.get(session_id)
         if run and run.user_id != user_id:
@@ -200,6 +207,10 @@ class Engine:
         """Finish an authorization with the URL the browser ended up on; raises `AuthFailed` when it did not work."""
         self._require_valid_id(user_id)
         await self._catalog.complete(user_id, name, callback_url)
+
+    async def mcp_complete_callback(self, callback_url: str) -> None:
+        """Like `mcp_complete`, for a callback that carries no user, such as the browser coming back on its own: the `state` in the URL finds the authorization."""
+        await self._catalog.complete_callback(callback_url)
 
     async def mcp_cancel(self, user_id: str, name: str) -> None:
         self._require_valid_id(user_id)
