@@ -1,8 +1,10 @@
+import asyncio
+
 import pytest
 from langchain_core.messages import HumanMessage, ToolMessage
 
 from fakes import FakeModel, ai, calls, is_subagent
-from lgagent.engine import Engine, FormPending, NoPendingForm, SessionBusy
+from lgagent.engine import Engine, FormPending, NoPendingForm, NothingToResume, SessionBusy
 from lgagent.forms import InvalidAnswer
 
 
@@ -195,8 +197,8 @@ async def test_a_session_has_one_run_at_a_time(db):
         await first.__anext__()  # the Run is now in flight
         with pytest.raises(SessionBusy):
             await drain(engine.send("s1", "b"))
-        await first.aclose()
-        await drain(engine.send("s1", "c"))  # the lock is released once the first Run is closed
+        await drain(first)
+        await drain(engine.send("s1", "c"))  # the lock is released once the Run ends
 
 
 async def test_the_messages_stream_carries_only_the_agent_reply(db):
@@ -204,3 +206,78 @@ async def test_the_messages_stream_carries_only_the_agent_reply(db):
         items = await drain(engine.send("s1", "go"))
     nodes = {chunk[1]["langgraph_node"] for mode, chunk in items if mode == "messages"}
     assert nodes == {"agent"}
+
+
+def two_tasks_model(delay=0.0):
+    def respond(messages):
+        if is_subagent(messages):
+            return ai("done")
+        if isinstance(messages[-1], ToolMessage):
+            return ai("all " + ",".join(m.content for m in messages if isinstance(m, ToolMessage)))
+        return calls(
+            ("t1", "Task", {"description": "one", "prompt": "alpha"}),
+            ("t2", "Task", {"description": "two", "prompt": "beta"}),
+        )
+
+    return FakeModel(respond=respond, subagent_delay=delay)
+
+
+async def test_a_run_survives_its_subscriber_leaving(db):
+    async with Engine.open(db, two_tasks_model(delay=0.2)) as engine:
+        stream = engine.send("s1", "go")
+        async for mode, chunk in stream:
+            if mode == "custom" and chunk["event"] == "task.started":
+                break
+        await stream.aclose()
+        items = await drain(engine.subscribe("s1"))  # a new subscriber follows the same Run from its start
+        assert [c["event"] for m, c in items if m == "custom"].count("task.started") == 2
+        assert last_text(await engine.messages("s1")) == "all done,done"
+
+
+async def test_subscribing_without_a_run_yields_nothing(db):
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("x"))) as engine:
+        assert await drain(engine.subscribe("s1")) == []
+
+
+async def start_and_stop_mid_subagents(db):
+    """Leaving the Engine cancels its Runs, which is what a killed process leaves behind."""
+    async with Engine.open(db, two_tasks_model(delay=5)) as engine:
+        stream = engine.send("s1", "go")
+        async for mode, chunk in stream:
+            if mode == "custom" and chunk["event"] == "task.started":
+                break
+        await stream.aclose()
+
+
+async def test_an_interrupted_run_is_detected_and_can_be_resumed(db):
+    await start_and_stop_mid_subagents(db)
+    async with Engine.open(db, two_tasks_model()) as engine:
+        assert await engine.interrupted("s1")
+        await drain(engine.resume("s1"))
+        assert not await engine.interrupted("s1")
+        assert last_text(await engine.messages("s1")) == "all done,done"
+        # the Subagent restarted from scratch, so its transcript is not duplicated
+        assert [type(m).__name__ for m in await engine.subagent_messages("s1", "t1")] == ["HumanMessage", "AIMessage"]
+
+
+async def test_sending_after_a_kill_abandons_the_interrupted_calls(db):
+    await start_and_stop_mid_subagents(db)
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("hi"))) as engine:
+        await drain(engine.send("s1", "hello"))
+        results = [m for m in await engine.messages("s1") if isinstance(m, ToolMessage)]
+        assert [(m.status, m.content.split(":")[0]) for m in results] == [("error", "Interrupted")] * 2
+        assert last_text(await engine.messages("s1")) == "hi"
+        assert not await engine.interrupted("s1")
+
+
+async def test_resuming_without_an_interrupted_run_is_rejected(db):
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("x"))) as engine:
+        with pytest.raises(NothingToResume):
+            await drain(engine.resume("s1"))
+
+
+async def test_closing_the_engine_ends_every_subscriber(db):
+    async with Engine.open(db, two_tasks_model(delay=5)) as engine:
+        follower = asyncio.create_task(drain(engine.send("s1", "go")))
+        await asyncio.sleep(0)  # the Run's task is created but has not taken its first step when the Engine closes
+    await asyncio.wait_for(follower, timeout=2)

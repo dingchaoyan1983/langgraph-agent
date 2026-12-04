@@ -1,7 +1,7 @@
 import asyncio
 import sys
 
-from .engine import Engine
+from .engine import Engine, NothingToResume
 from .forms import FormField, InvalidAnswer
 from .models import make_model
 
@@ -85,6 +85,8 @@ async def trace(engine: Engine, session_id: str, subagent_id: str) -> None:
 async def main(session_id: str) -> None:
     watch = False
     async with Engine.open(DB_PATH, make_model()) as engine:
+        if await engine.interrupted(session_id):
+            print("! The last run was interrupted. /resume continues it; sending a message abandons it.")
         while True:
             form = await engine.pending_form(session_id)
             if form is None:
@@ -97,6 +99,11 @@ async def main(session_id: str) -> None:
                     print(f"watch {'on' if watch else 'off'}")
                 elif command == "/trace":
                     await trace(engine, session_id, arg.strip())
+                elif command == "/resume":
+                    try:
+                        await show(engine.resume(session_id), watch)
+                    except NothingToResume:
+                        print("! nothing to resume")
                 else:
                     await show(engine.send(session_id, text), watch)
                 continue

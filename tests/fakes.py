@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable
 
 from langchain_core.language_models import BaseChatModel
@@ -25,6 +26,7 @@ class FakeModel(BaseChatModel):
 
     respond: Callable[[list[BaseMessage]], AIMessage]
     seen: list[list[BaseMessage]] = []
+    subagent_delay: float = 0
 
     @property
     def _llm_type(self) -> str:
@@ -38,4 +40,6 @@ class FakeModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=self.respond(messages))])
 
     async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+        if self.subagent_delay and is_subagent(messages):
+            await asyncio.sleep(self.subagent_delay)
         return self._generate(messages, stop, run_manager, **kwargs)
