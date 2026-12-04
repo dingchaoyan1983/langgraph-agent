@@ -1,0 +1,206 @@
+import pytest
+from langchain_core.messages import HumanMessage, ToolMessage
+
+from fakes import FakeModel, ai, calls, is_subagent
+from lgagent.engine import Engine, FormPending, NoPendingForm, SessionBusy
+from lgagent.forms import InvalidAnswer
+
+
+async def drain(stream):
+    return [item async for item in stream]
+
+
+@pytest.fixture
+def db(tmp_path):
+    return str(tmp_path / "sessions.db")
+
+
+def last_text(messages):
+    return messages[-1].text
+
+
+async def test_replies_to_a_plain_message(db):
+    model = FakeModel(respond=lambda m: ai("hello"))
+    async with Engine.open(db, model) as engine:
+        await drain(engine.send("s1", "hi"))
+        assert last_text(await engine.messages("s1")) == "hello"
+
+
+async def test_runs_a_plain_tool_and_continues(db):
+    def respond(messages):
+        if isinstance(messages[-1], ToolMessage):
+            return ai(f"sum={messages[-1].content}")
+        return calls(("c1", "add", {"a": 2, "b": 3}))
+
+    async with Engine.open(db, FakeModel(respond=respond)) as engine:
+        await drain(engine.send("s1", "2+3?"))
+        assert last_text(await engine.messages("s1")) == "sum=5"
+
+
+def by_id(items, subagent_id):
+    return [chunk for mode, chunk in items if mode == "custom" and chunk["id"] == subagent_id]
+
+
+async def test_runs_subagents_in_parallel_and_collects_their_results(db):
+    def respond(messages):
+        if is_subagent(messages):
+            return ai(f"done:{messages[1].content}")
+        if isinstance(messages[-1], ToolMessage):
+            results = sorted(m.content for m in messages if isinstance(m, ToolMessage))
+            return ai("all " + ",".join(results))
+        return calls(
+            ("t1", "Task", {"description": "one", "prompt": "alpha"}),
+            ("t2", "Task", {"description": "two", "prompt": "beta"}),
+        )
+
+    model = FakeModel(respond=respond)
+    async with Engine.open(db, model) as engine:
+        items = await drain(engine.send("s1", "go"))
+        assert last_text(await engine.messages("s1")) == "all done:alpha,done:beta"
+        lifecycle = [c["event"] for c in by_id(items, "t1") + by_id(items, "t2") if c["event"] != "task.delta"]
+        assert sorted(lifecycle) == ["task.finished", "task.finished", "task.started", "task.started"]
+    subagent_prompts = [m for m in model.seen if is_subagent(m)]
+    assert subagent_prompts
+    # isolation: a Subagent sees only its system prompt and the task prompt
+    assert all(len(m) == 2 and isinstance(m[1], HumanMessage) for m in subagent_prompts)
+
+
+async def test_a_failing_subagent_becomes_an_error_tool_result(db):
+    def respond(messages):
+        if is_subagent(messages):
+            raise RuntimeError("boom")
+        if isinstance(messages[-1], ToolMessage):
+            return ai(f"{messages[-1].status}:{messages[-1].content}")
+        return calls(("t1", "Task", {"description": "x", "prompt": "p"}))
+
+    async with Engine.open(db, FakeModel(respond=respond)) as engine:
+        await drain(engine.send("s1", "go"))
+        assert last_text(await engine.messages("s1")) == "error:Subagent failed: boom"
+
+
+def progress_model():
+    def respond(messages):
+        if is_subagent(messages):
+            if messages[1].content == "plain":
+                return ai("plain done")
+            if isinstance(messages[-1], ToolMessage):
+                return ai(f"sum={messages[-1].content}")
+            return calls(("a1", "add", {"a": 1, "b": 2}))
+        if isinstance(messages[-1], ToolMessage):
+            return ai("fin")
+        return calls(
+            ("t1", "Task", {"description": "adder", "prompt": "add"}),
+            ("t2", "Task", {"description": "plain", "prompt": "plain"}),
+        )
+
+    return FakeModel(respond=respond)
+
+
+async def test_subagent_progress_is_streamed_per_id(db):
+    async with Engine.open(db, progress_model()) as engine:
+        items = await drain(engine.send("s1", "go"))
+    t1 = by_id(items, "t1")
+    assert [(c["event"], c.get("text") or c.get("content") or c.get("name")) for c in t1] == [
+        ("task.started", None),
+        ("task.tool_call", "add"),
+        ("task.tool_result", "3"),
+        ("task.delta", "sum=3"),
+        ("task.finished", None),
+    ]
+    assert [c["event"] for c in by_id(items, "t2")] == ["task.started", "task.delta", "task.finished"]
+
+
+async def test_a_subagent_transcript_can_be_replayed_by_id_after_a_restart(db):
+    async with Engine.open(db, progress_model()) as engine:
+        await drain(engine.send("s1", "go"))
+    async with Engine.open(db, progress_model()) as engine:
+        transcript = await engine.subagent_messages("s1", "t1")
+        assert [type(m).__name__ for m in transcript] == ["HumanMessage", "AIMessage", "ToolMessage", "AIMessage"]
+        assert last_text(transcript) == "sum=3"
+        assert last_text(await engine.subagent_messages("s1", "t2")) == "plain done"
+        assert await engine.subagent_messages("s1", "nope") == []
+        # a Subagent's messages never leak into the parent Session
+        assert all(not isinstance(m, HumanMessage) or m.content == "go" for m in await engine.messages("s1"))
+
+
+FORM_ARGS = {"fields": [{"key": "city", "type": "string", "label": "City"}]}
+
+
+def form_model(seen_answers):
+    def respond(messages):
+        if isinstance(messages[-1], ToolMessage):
+            seen_answers.append((messages[-1].status, messages[-1].content))
+            return ai("thanks")
+        return calls(("f1", "AskForm", FORM_ARGS))
+
+    return FakeModel(respond=respond)
+
+
+async def test_pauses_on_a_form_and_resumes_with_the_validated_answer(db):
+    seen: list = []
+    async with Engine.open(db, form_model(seen)) as engine:
+        items = await drain(engine.send("s1", "plan a trip"))
+        assert any(mode == "updates" and "__interrupt__" in chunk for mode, chunk in items)
+        form = await engine.pending_form("s1")
+        assert form["form_id"] == "f1" and form["fields"][0]["key"] == "city"
+        await drain(engine.reply("s1", {"city": "Paris"}))
+        assert await engine.pending_form("s1") is None
+        assert seen == [("success", '{"city": "Paris"}')]
+        assert last_text(await engine.messages("s1")) == "thanks"
+
+
+async def test_an_invalid_answer_is_rejected_and_the_form_stays_pending(db):
+    async with Engine.open(db, form_model([])) as engine:
+        await drain(engine.send("s1", "go"))
+        with pytest.raises(InvalidAnswer):
+            await drain(engine.reply("s1", {"city": 5}))
+        assert await engine.pending_form("s1") is not None
+
+
+async def test_cancelling_a_form_becomes_an_error_tool_result(db):
+    seen: list = []
+    async with Engine.open(db, form_model(seen)) as engine:
+        await drain(engine.send("s1", "go"))
+        await drain(engine.cancel("s1", "no thanks"))
+        assert seen == [("error", "User cancelled this question: no thanks")]
+        assert await engine.pending_form("s1") is None
+
+
+async def test_a_pending_form_survives_a_restart(db):
+    async with Engine.open(db, form_model([])) as engine:
+        await drain(engine.send("s1", "go"))
+    seen: list = []
+    async with Engine.open(db, form_model(seen)) as engine:
+        assert (await engine.pending_form("s1"))["form_id"] == "f1"
+        await drain(engine.reply("s1", {"city": "Rome"}))
+        assert seen == [("success", '{"city": "Rome"}')]
+
+
+async def test_sending_while_a_form_is_pending_is_rejected(db):
+    async with Engine.open(db, form_model([])) as engine:
+        await drain(engine.send("s1", "go"))
+        with pytest.raises(FormPending):
+            await drain(engine.send("s1", "again"))
+
+
+async def test_replying_without_a_pending_form_is_rejected(db):
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("x"))) as engine:
+        with pytest.raises(NoPendingForm):
+            await drain(engine.reply("s1", {}))
+
+
+async def test_a_session_has_one_run_at_a_time(db):
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("x"))) as engine:
+        first = engine.send("s1", "a")
+        await first.__anext__()  # the Run is now in flight
+        with pytest.raises(SessionBusy):
+            await drain(engine.send("s1", "b"))
+        await first.aclose()
+        await drain(engine.send("s1", "c"))  # the lock is released once the first Run is closed
+
+
+async def test_the_messages_stream_carries_only_the_agent_reply(db):
+    async with Engine.open(db, progress_model()) as engine:
+        items = await drain(engine.send("s1", "go"))
+    nodes = {chunk[1]["langgraph_node"] for mode, chunk in items if mode == "messages"}
+    assert nodes == {"agent"}

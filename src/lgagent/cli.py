@@ -1,0 +1,114 @@
+import asyncio
+import sys
+
+from .engine import Engine
+from .forms import FormField, InvalidAnswer
+from .models import make_model
+
+DB_PATH = "sessions.db"
+TASK_LIFECYCLE = {"task.started", "task.finished", "task.failed"}
+
+
+def parse_value(field: FormField, raw: str):
+    match field.type:
+        case "integer":
+            return int(raw)
+        case "number":
+            return float(raw)
+        case "boolean":
+            return raw.strip().lower() in ("y", "yes", "true", "1")
+        case "multiselect":
+            return [part.strip() for part in raw.split(",") if part.strip()]
+        case _:
+            return raw
+
+
+def describe(chunk: dict) -> str:
+    match chunk["event"]:
+        case "task.tool_call":
+            detail = f"{chunk['name']} {chunk['args']}"
+        case "task.tool_result":
+            detail = f"{chunk['name']}: {chunk['content']}"
+        case _:
+            detail = chunk.get("description") or chunk.get("text") or ""
+    return f"[{chunk['event']} {chunk['id']}] {detail}".rstrip()
+
+
+async def ask(prompt: str) -> str:
+    return await asyncio.to_thread(input, prompt)
+
+
+async def prompt_form(fields: list[FormField]) -> dict | None:
+    """Collect an answer from the terminal; None means the user cancelled."""
+    answer = {}
+    for field in fields:
+        hint = f" ({'/'.join(o.value for o in field.options)})" if field.options else ""
+        while True:
+            raw = await ask(f"? {field.label or field.key} [{field.type}]{hint} (/cancel to abort): ")
+            if raw.strip() == "/cancel":
+                return None
+            try:
+                answer[field.key] = parse_value(field, raw)
+                break
+            except ValueError:
+                print(f"! cannot read {raw!r} as {field.type}")
+    return answer
+
+
+def render(mode: str, chunk, watch: bool = False) -> None:
+    if mode == "messages":
+        message, meta = chunk
+        if meta.get("langgraph_node") == "agent" and message.text:
+            print(message.text, end="", flush=True)
+    elif mode == "custom":
+        if watch or chunk["event"] in TASK_LIFECYCLE:
+            print(f"\n{describe(chunk)}")
+    elif mode == "updates" and "agent" in chunk:
+        for call in chunk["agent"]["messages"][-1].tool_calls:
+            print(f"\n[tool] {call['name']} {call['args']}")
+
+
+async def show(stream, watch: bool) -> None:
+    async for mode, chunk in stream:
+        render(mode, chunk, watch)
+    print()
+
+
+async def trace(engine: Engine, session_id: str, subagent_id: str) -> None:
+    messages = await engine.subagent_messages(session_id, subagent_id)
+    if not messages:
+        print(f"! no subagent {subagent_id!r} in this session")
+    for message in messages:
+        print(f"{type(message).__name__}: {message.text or message.tool_calls}")
+
+
+async def main(session_id: str) -> None:
+    watch = False
+    async with Engine.open(DB_PATH, make_model()) as engine:
+        while True:
+            form = await engine.pending_form(session_id)
+            if form is None:
+                text = await ask("> ")
+                command, _, arg = text.strip().partition(" ")
+                if command in ("/exit", "/quit"):
+                    return
+                if command == "/watch":
+                    watch = not watch
+                    print(f"watch {'on' if watch else 'off'}")
+                elif command == "/trace":
+                    await trace(engine, session_id, arg.strip())
+                else:
+                    await show(engine.send(session_id, text), watch)
+                continue
+            answer = await prompt_form([FormField.model_validate(f) for f in form["fields"]])
+            if answer is None:
+                await show(engine.cancel(session_id), watch)
+                continue
+            try:
+                await show(engine.reply(session_id, answer), watch)
+            except InvalidAnswer as err:
+                print(f"! {err}")
+
+
+def run() -> None:
+    asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "default"))

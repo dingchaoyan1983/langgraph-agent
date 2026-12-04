@@ -1,0 +1,47 @@
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, ValidationError, create_model
+
+
+class FormOption(BaseModel):
+    value: str
+
+
+class FormField(BaseModel):
+    key: str
+    type: Literal["string", "number", "integer", "boolean", "multiselect"]
+    label: str = ""
+    options: list[FormOption] = Field(default_factory=list)
+    custom: bool = False
+
+
+class InvalidAnswer(ValueError):
+    pass
+
+
+def _choice(field: FormField):
+    values = tuple(o.value for o in field.options)
+    return StrictStr if field.custom or not values else Literal[values]
+
+
+def _value_type(field: FormField):
+    match field.type:
+        case "string":
+            return _choice(field)
+        case "number":
+            return StrictInt | StrictFloat
+        case "integer":
+            return StrictInt
+        case "boolean":
+            return StrictBool
+        case "multiselect":
+            return list[_choice(field)]
+
+
+def validate_answer(fields: list[FormField], answer: object) -> dict:
+    shape = {f.key: (_value_type(f), ...) for f in fields}
+    model = create_model("Answer", __config__=ConfigDict(extra="forbid"), **shape)
+    try:
+        return model.model_validate(answer).model_dump()
+    except ValidationError as err:
+        raise InvalidAnswer(str(err)) from err

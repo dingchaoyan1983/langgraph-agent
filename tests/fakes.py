@@ -1,0 +1,41 @@
+from collections.abc import Callable
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+from lgagent.subagent import SUBAGENT_PROMPT
+
+
+def ai(text: str) -> AIMessage:
+    return AIMessage(content=text)
+
+
+def calls(*specs: tuple[str, str, dict]) -> AIMessage:
+    """Each spec is (call id, tool name, args)."""
+    return AIMessage(content="", tool_calls=[{"id": i, "name": n, "args": a} for i, n, a in specs])
+
+
+def is_subagent(messages: list[BaseMessage]) -> bool:
+    return messages[0].content == SUBAGENT_PROMPT
+
+
+class FakeModel(BaseChatModel):
+    """Deterministic model: `respond` sees the full prompt (system message included) and returns the next AIMessage."""
+
+    respond: Callable[[list[BaseMessage]], AIMessage]
+    seen: list[list[BaseMessage]] = []
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake"
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self.seen.append(messages)
+        return ChatResult(generations=[ChatGeneration(message=self.respond(messages))])
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+        return self._generate(messages, stop, run_manager, **kwargs)

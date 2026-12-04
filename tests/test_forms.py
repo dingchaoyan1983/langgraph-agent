@@ -1,0 +1,39 @@
+import pytest
+
+from lgagent.forms import FormField, FormOption, InvalidAnswer, validate_answer
+
+FIELDS = [
+    FormField(key="name", type="string"),
+    FormField(key="color", type="string", options=[FormOption(value="red"), FormOption(value="blue")]),
+    FormField(key="nick", type="string", options=[FormOption(value="a")], custom=True),
+    FormField(key="age", type="integer"),
+    FormField(key="score", type="number"),
+    FormField(key="ok", type="boolean"),
+    FormField(key="tags", type="multiselect", options=[FormOption(value="x"), FormOption(value="y")]),
+]
+VALID = {"name": "Ada", "color": "red", "nick": "free text", "age": 3, "score": 1.5, "ok": True, "tags": ["x"]}
+
+
+def test_accepts_a_valid_answer():
+    assert validate_answer(FIELDS, VALID) == VALID
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"color": "green"},
+        {"age": 1.5},
+        {"age": True},
+        {"ok": "yes"},
+        {"tags": ["z"]},
+        {"extra": 1},
+    ],
+)
+def test_rejects_an_invalid_answer(patch):
+    with pytest.raises(InvalidAnswer):
+        validate_answer(FIELDS, {**VALID, **patch})
+
+
+def test_rejects_a_missing_field():
+    with pytest.raises(InvalidAnswer):
+        validate_answer(FIELDS, {k: v for k, v in VALID.items() if k != "name"})

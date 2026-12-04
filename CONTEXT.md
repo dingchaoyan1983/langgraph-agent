@@ -1,0 +1,36 @@
+# langgraph-poc
+
+用 Python LangGraph 重做 `~/projects/agent`（bv-agent）里由 OpenCode SDK 承担的 Agent 引擎，验证它能否支撑“发消息、向用户提问、启动 Subagent 并等待结果”三个能力。术语沿用 bv-agent 的 CONTEXT.md。
+
+## 术语
+
+**Agent**：
+由 Session 驱动、以对话方式回应用户的助手。本 PoC 中特指顶层 Agent，即直接与用户对话的那一个。
+_避免_：机器人、assistant
+
+**Session**：
+一个用户与 Agent 之间的一条对话。同一 Session 同时只有一个 Run。
+_避免_：chat、线程
+
+**Run**：
+一个 Session 里，由一条用户消息触发、到终止为止的整个过程。Run 可能因待答 Form 而暂停，答复后继续同一个 Run。
+_避免_：turn、execution
+
+**消息**：
+Session 内的一条记录，包括用户消息、Agent 回复与工具调用等。
+_避免_：event、log
+
+**Form**：
+Agent 在 Run 中向用户发起、需要用户回答才能继续的一组问题。字段类型限于 string、number、integer、boolean、multiselect。只有顶层 Agent 能发起。
+_避免_：question（那是创建 Form 的工具名）、popup
+
+**待答 Form**：
+已创建、尚未被回答或取消的 Form。Run 因它而暂停，进程重启后仍然有效。
+
+**Subagent**：
+由 Agent 为完成某项任务而启动的下级 Agent，在隔离的全新上下文中运行，只收到任务描述，不能提问、不能再启动 Subagent。
+_避免_：child agent、worker
+
+**任务**：
+Agent 交给一个 Subagent 的工作说明，以及 Subagent 返回的结果。Agent 一次可并行派出多个任务，全部完成后收齐结果再继续。
+_避免_：job、子会话
