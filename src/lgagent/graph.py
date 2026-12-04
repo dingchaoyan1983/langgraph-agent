@@ -47,8 +47,8 @@ def _tool_message(call: dict, content: str, *, error: bool = False) -> dict:
     }
 
 
-def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_timeout: float):
-    subagent = build_subagent(model, checkpointer)
+def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_timeout: float, tool_timeout: float):
+    subagent = build_subagent(model, checkpointer, tool_timeout=tool_timeout)
 
     async def agent(state: MessagesState, config: RunnableConfig):
         bound = model.bind_tools([AskForm, Task, *config["configurable"]["toolset"].tools])
@@ -61,7 +61,7 @@ def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_
         return [Send(NODE_OF_TOOL.get(c["name"], "tools"), {"call": c}) for c in calls]
 
     async def tools(payload: dict, config: RunnableConfig):
-        return {"messages": [await call_tool(config["configurable"]["toolset"], payload["call"])]}
+        return {"messages": [await call_tool(config["configurable"]["toolset"], payload["call"], tool_timeout)]}
 
     async def task(payload: dict, config: RunnableConfig):
         call = payload["call"]

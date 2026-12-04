@@ -7,13 +7,17 @@ import sys
 from langgraph.errors import GraphRecursionError
 
 from . import events
+from .catalog import McpStatus, UnknownServer
 from .engine import Engine, InvalidUserId, NothingToResume, WrongUser
-from .events import TASK_LIFECYCLE
+from .events import MCP_NEEDS_AUTH, TASK_LIFECYCLE
 from .forms import FormField, InvalidAnswer
+from .mcp_oauth import AuthFailed
+from .mcp_pool import DEFAULT_REDIRECT_URI
 from .models import make_model
 
 DB_PATH = "sessions.db"
 ROOT = os.environ.get("LG_ROOT", "agent-data")
+REDIRECT_URI = os.environ.get("LG_OAUTH_REDIRECT_URI", DEFAULT_REDIRECT_URI)
 
 
 def parse_value(field: FormField, raw: str):
@@ -68,7 +72,9 @@ def render(mode: str, chunk, watch: bool = False) -> None:
         if meta.get("langgraph_node") == "agent" and message.text:
             print(message.text, end="", flush=True)
     elif mode == "custom":
-        if watch or chunk["event"] in TASK_LIFECYCLE:
+        if chunk["event"] == MCP_NEEDS_AUTH:
+            print(f"\n! {chunk['server']} needs authorization: /auth {chunk['server']}")
+        elif watch or chunk["event"] in TASK_LIFECYCLE:
             print(f"\n{describe(chunk)}")
     elif mode == "updates" and "agent" in chunk:
         for call in chunk["agent"]["messages"][-1].tool_calls:
@@ -84,6 +90,34 @@ async def show(stream, watch: bool) -> None:
     print()
 
 
+def format_status(items: list[McpStatus]) -> str:
+    if not items:
+        return "no MCP servers"
+    name_width = max(len(s.name) for s in items)
+    status_width = max(len(s.status) for s in items)
+    return "\n".join(
+        f"{s.name:<{name_width}}  {s.status:<{status_width}}  {'oauth' if s.oauth else 'personal' if s.personal else ''}".rstrip()
+        for s in items
+    )
+
+
+async def authorize(engine: Engine, user_id: str, name: str) -> None:
+    try:
+        url = await engine.mcp_authorize(user_id, name)
+        if url is None:
+            print("already authorized")
+            return
+        print(f"Open this address, approve, then paste the address the browser ends up on:\n{url}")
+        await engine.mcp_complete(user_id, name, (await ask("callback URL: ")).strip())
+        print("authorized")
+    except UnknownServer:
+        print(f"! no OAuth server named {name!r}")
+    except AuthFailed as err:
+        print(f"! AuthFailed: {err}")
+    except Exception as err:  # a command must not end the session; library messages can echo URLs, so only the type
+        print(f"! {type(err).__name__}")
+
+
 async def trace(engine: Engine, session_id: str, user_id: str, subagent_id: str) -> None:
     messages = await engine.subagent_messages(session_id, subagent_id, user_id=user_id)
     if not messages:
@@ -94,7 +128,7 @@ async def trace(engine: Engine, session_id: str, user_id: str, subagent_id: str)
 
 async def main(session_id: str, user_id: str) -> None:
     watch = False
-    async with Engine.open(DB_PATH, make_model(), root=ROOT) as engine:
+    async with Engine.open(DB_PATH, make_model(), root=ROOT, oauth_redirect_uri=REDIRECT_URI) as engine:
         try:
             if await engine.interrupted(session_id, user_id=user_id):
                 print("! The last run was interrupted. /resume continues it; sending a message abandons it.")
@@ -111,6 +145,10 @@ async def main(session_id: str, user_id: str) -> None:
                 if command == "/watch":
                     watch = not watch
                     print(f"watch {'on' if watch else 'off'}")
+                elif command == "/auth":
+                    await authorize(engine, user_id, arg.strip())
+                elif command == "/mcp":
+                    print(format_status(await engine.mcp_status(user_id)))
                 elif command == "/trace":
                     await trace(engine, session_id, user_id, arg.strip())
                 elif command == "/resume":

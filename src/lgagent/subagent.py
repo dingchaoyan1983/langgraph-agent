@@ -18,14 +18,14 @@ def subagent_thread(session_id: str, subagent_id: str) -> str:
     return f"{session_id}:{subagent_id}"
 
 
-def build_subagent(model: BaseChatModel, checkpointer):
+def build_subagent(model: BaseChatModel, checkpointer, *, tool_timeout: float):
     async def subagent(state: MessagesState, config: RunnableConfig):
         bound = model.bind_tools(config["configurable"]["toolset"].tools)
         return {"messages": [await bound.ainvoke([SystemMessage(SUBAGENT_PROMPT), *state["messages"]])]}
 
     async def tools(state: MessagesState, config: RunnableConfig):
         toolset = config["configurable"]["toolset"]
-        results = await asyncio.gather(*(call_tool(toolset, c) for c in state["messages"][-1].tool_calls))
+        results = await asyncio.gather(*(call_tool(toolset, c, tool_timeout) for c in state["messages"][-1].tool_calls))
         return {"messages": list(results)}
 
     graph = StateGraph(MessagesState)

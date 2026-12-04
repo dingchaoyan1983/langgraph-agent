@@ -1,3 +1,5 @@
+import asyncio
+
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
@@ -12,14 +14,17 @@ def add(a: int, b: int) -> int:
 
 
 TOOLS = [add]
+TOOL_TIMEOUT = 120.0
 
 
 class Toolset:
     """The tools one Run may call: the built-ins plus whatever the user's Skills and MCP servers add."""
 
-    def __init__(self, tools: list[BaseTool]):
+    def __init__(self, tools: list[BaseTool], notices: list[dict] | None = None):
         self.tools = list(tools)
         self.by_name = {t.name: t for t in self.tools}
+        # Events for the user that belong to this Run's start, e.g. an MCP server that needs authorization.
+        self.notices = list(notices or [])
 
 
 def _block_text(block) -> str:
@@ -34,15 +39,16 @@ def _text(content) -> str:
     return "\n".join(_block_text(b) for b in content) if isinstance(content, list) else str(content)
 
 
-async def call_tool(toolset: Toolset, call: dict) -> ToolMessage:
+async def call_tool(toolset: Toolset, call: dict, timeout: float = TOOL_TIMEOUT) -> ToolMessage:
     """Run one tool call; a failure becomes an error result the model can read, never an exception."""
     tool = toolset.by_name.get(call["name"])
     if tool is None:
         return ToolMessage(f"Unknown tool: {call['name']}", tool_call_id=call["id"], name=call["name"], status="error")
     try:
-        content, status = _text(await tool.ainvoke(call["args"])), "success"
+        async with asyncio.timeout(timeout):  # a dead MCP session leaves the call waiting forever
+            content, status = _text(await tool.ainvoke(call["args"])), "success"
     except Exception as err:
-        content, status = f"Tool failed: {err}", "error"
+        content, status = f"Tool failed: {str(err) or type(err).__name__}", "error"
     return ToolMessage(content, tool_call_id=call["id"], name=call["name"], status=status)
 
 

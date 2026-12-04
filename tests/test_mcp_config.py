@@ -135,3 +135,58 @@ async def test_an_unparsable_personal_url_is_rejected_without_echoing_it():
     with pytest.raises(RejectedUrl) as err:
         await check_url("https://TOPSECRET\uff03@x.example/mcp", allow_private=False)
     assert "TOPSECRET" not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "setting, expected",
+    [
+        (True, {}),
+        ({"scope": "read write"}, {"scope": "read write"}),
+        ({"client_id": "c", "client_secret": "s"}, {"client_id": "c", "client_secret": "s"}),
+        (False, None),
+    ],
+)
+def test_reads_the_oauth_setting_of_an_http_server(paths, setting, expected):
+    write(paths[0], {"a": {"transport": "streamable_http", "url": "https://x.example/mcp", "oauth": setting}})
+    assert load_servers(*paths)[0].oauth == expected
+
+
+def test_a_server_without_the_oauth_setting_has_none(paths):
+    write(paths[0], {"a": {"transport": "streamable_http", "url": "https://x.example/mcp"}})
+    assert load_servers(*paths)[0].oauth is None
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ["yes", {"scope": 1}, {"client_secret": "s"}, {"unknown": "x"}, ["scope"]],
+)
+def test_an_invalid_oauth_setting_skips_the_server(paths, setting, caplog):
+    write(paths[0], {"a": {"transport": "streamable_http", "url": "https://x.example/mcp", "oauth": setting}})
+    assert load_servers(*paths) == []
+    assert any("skipped" in r.getMessage() for r in caplog.records)
+
+
+def test_oauth_needs_an_http_server(paths, caplog):
+    write(paths[0], {"a": {"transport": "stdio", "command": "python", "args": [], "oauth": True}})
+    assert load_servers(*paths) == []
+    assert any("skipped" in r.getMessage() for r in caplog.records)
+
+
+def test_the_digest_changes_with_the_oauth_setting(paths):
+    entry = {"transport": "streamable_http", "url": "https://g.example/mcp"}
+    write(paths[0], {"a": entry})
+    plain = load_servers(*paths)[0].digest
+    write(paths[0], {"a": {**entry, "oauth": True}})
+    assert load_servers(*paths)[0].digest != plain
+
+
+@pytest.mark.parametrize("setting", [{"client_id": ""}, {"scope": ""}, {"client_id": "c", "client_secret": ""}])
+def test_an_empty_oauth_value_skips_the_server(paths, setting, caplog):
+    write(paths[0], {"a": {"transport": "streamable_http", "url": "https://x.example/mcp", "oauth": setting}})
+    assert load_servers(*paths) == []
+    assert any("skipped" in r.getMessage() for r in caplog.records)
+
+
+def test_an_http_server_knows_its_url(paths):
+    write(paths[0], {"a": {"transport": "streamable_http", "url": "https://x.example/mcp"}})
+    assert load_servers(*paths)[0].url == "https://x.example/mcp"

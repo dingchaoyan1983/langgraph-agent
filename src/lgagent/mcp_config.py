@@ -19,10 +19,17 @@ class McpServer:
     name: str
     connection: dict
     personal: bool
+    # None: no OAuth. Otherwise the optional scope, client_id and client_secret from the config ({} means defaults).
+    oauth: dict | None = None
 
     @property
     def digest(self) -> str:
-        return hashlib.sha256(json.dumps(self.connection, sort_keys=True).encode()).hexdigest()
+        content = {"connection": self.connection, "oauth": self.oauth}
+        return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+    @property
+    def url(self) -> str:
+        return self.connection["url"]
 
 
 def _read(path: Path | None) -> dict:
@@ -78,13 +85,31 @@ def _connection(entry, personal: bool) -> dict:
     raise ValueError("transport must be streamable_http or stdio")
 
 
+def _oauth(setting) -> dict | None:
+    if setting is None or setting is False:
+        return None
+    if setting is True:
+        return {}
+    if not _strings(setting) or set(setting) - {"scope", "client_id", "client_secret"}:
+        raise ValueError("oauth must be true or an object with scope, client_id and client_secret")
+    if not all(setting.values()):
+        raise ValueError("oauth values must not be empty")
+    if "client_secret" in setting and "client_id" not in setting:
+        raise ValueError("oauth client_secret needs a client_id")
+    return dict(setting)
+
+
 def _add(servers: dict[str, McpServer], name: str, entry, personal: bool) -> None:
     try:
         if not NAME.fullmatch(name):
             raise ValueError("name must match [a-z0-9][a-z0-9_-]*")
         if isinstance(entry, dict) and entry.get("disabled") is True:
             return
-        servers[name] = McpServer(name, _connection(entry, personal), personal)
+        connection = _connection(entry, personal)
+        oauth = _oauth(entry.get("oauth")) if isinstance(entry, dict) else None
+        if oauth is not None and connection["transport"] != "streamable_http":
+            raise ValueError("oauth needs a streamable_http server")
+        servers[name] = McpServer(name, connection, personal, oauth)
     except ValueError as err:
         logger.warning("mcp server %s skipped: %s", name, err)
 

@@ -1,3 +1,5 @@
+import asyncio
+
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import StructuredTool
 
@@ -36,3 +38,12 @@ async def test_an_unknown_tool_is_an_error_result():
 async def test_a_failing_tool_is_an_error_result():
     message = await call(Toolset([make("m", error=RuntimeError("boom"))]), "m")
     assert (message.content, message.status) == ("Tool failed: boom", "error")
+
+
+async def test_a_tool_that_hangs_times_out_into_an_error_result():
+    async def hang():
+        await asyncio.sleep(5)
+
+    tool = StructuredTool.from_function(coroutine=hang, name="hang", description="never returns")
+    message = await call_tool(Toolset([tool]), {"id": "c1", "name": "hang", "args": {}}, timeout=0.2)
+    assert (message.content, message.status) == ("Tool failed: TimeoutError", "error")

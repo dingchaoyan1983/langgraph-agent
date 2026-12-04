@@ -6,6 +6,27 @@ import time
 import pytest
 
 from mcp_helpers import SERVER
+from oauth_helpers import run_oauth_server
+
+
+@pytest.fixture(scope="session")
+def oauth_url():
+    with run_oauth_server() as url:
+        yield url
+
+
+@pytest.fixture(scope="session")
+def preset_client_only_url():
+    """An OAuth server that does not allow dynamic client registration."""
+    with run_oauth_server(dcr=False) as url:
+        yield url
+
+
+@pytest.fixture
+def short_lived_oauth_url():
+    """An OAuth server whose access tokens expire after 2 seconds."""
+    with run_oauth_server(exp=2) as url:
+        yield url
 
 
 @pytest.fixture(scope="session")

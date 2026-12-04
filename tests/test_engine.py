@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.tools import StructuredTool
 from langgraph.errors import GraphRecursionError
 
 from fakes import FakeModel, ai, calls, is_subagent
@@ -454,3 +455,46 @@ async def test_another_user_gets_wrong_user_not_busy_while_the_first_run_is_star
         with pytest.raises(SessionBusy):
             await drain(engine.send("s1", "again", user_id=USER))
         await first
+
+
+def hanging_toolset():
+    async def hang():
+        await asyncio.sleep(5)
+
+    return Toolset([*TOOLS, StructuredTool.from_function(coroutine=hang, name="hang", description="never returns")])
+
+
+async def test_a_tool_that_hangs_does_not_hold_the_run(db, monkeypatch):
+    def respond(messages):
+        if isinstance(messages[-1], ToolMessage):
+            return ai(f"{messages[-1].status}:{messages[-1].content}")
+        return calls(("c1", "hang", {}))
+
+    async with Engine.open(db, FakeModel(respond=respond), tool_timeout=0.2) as engine:
+
+        async def toolset(user_id):
+            return hanging_toolset()
+
+        monkeypatch.setattr(engine._catalog, "toolset", toolset)
+        await drain(engine.send("s1", "go", user_id=USER))
+        assert last_text(await engine.messages("s1", user_id=USER)) == "error:Tool failed: TimeoutError"
+
+
+async def test_a_tool_that_hangs_does_not_hold_a_subagent(db, monkeypatch):
+    def respond(messages):
+        if is_subagent(messages):
+            if isinstance(messages[-1], ToolMessage):
+                return ai(f"sub:{messages[-1].status}")
+            return calls(("s1", "hang", {}))
+        if isinstance(messages[-1], ToolMessage):
+            return ai(messages[-1].content)
+        return calls(("t1", "Task", {"description": "x", "prompt": "p"}))
+
+    async with Engine.open(db, FakeModel(respond=respond), tool_timeout=0.2) as engine:
+
+        async def toolset(user_id):
+            return hanging_toolset()
+
+        monkeypatch.setattr(engine._catalog, "toolset", toolset)
+        await drain(engine.send("s1", "go", user_id=USER))
+        assert last_text(await engine.messages("s1", user_id=USER)) == "sub:error"

@@ -1,8 +1,15 @@
+import json
+
 import pytest
 from langgraph.errors import GraphRecursionError
 
-from lgagent.cli import describe, parse_args, parse_value, show
+from fakes import FakeModel, ai
+from lgagent import cli
+from lgagent.catalog import McpStatus
+from lgagent.cli import authorize, describe, format_status, parse_args, parse_value, render, show
+from lgagent.engine import Engine
 from lgagent.forms import FormField
+from oauth_helpers import approve
 
 
 @pytest.mark.parametrize(
@@ -55,3 +62,75 @@ async def test_show_reports_a_run_that_hit_a_limit_instead_of_crashing(error, ca
 )
 def test_parses_the_session_and_the_user(argv, expected):
     assert parse_args(argv) == expected
+
+
+def test_the_needs_auth_event_is_always_shown(capsys):
+    render("custom", {"event": "mcp.needs_auth", "server": "demo"}, watch=False)
+    assert "! demo needs authorization: /auth demo" in capsys.readouterr().out
+
+
+def test_formats_the_status_of_each_server():
+    items = [McpStatus("weather", False, True, "needs_auth"), McpStatus("mine", True, False, "connected")]
+    assert format_status(items).splitlines() == [
+        "weather  needs_auth  oauth",
+        "mine     connected   personal",
+    ]
+
+
+def test_formats_an_empty_status():
+    assert format_status([]) == "no MCP servers"
+
+
+def engine_with_an_oauth_server(tmp_path, url):
+    (tmp_path / "global").mkdir()
+    (tmp_path / "global" / "mcp.json").write_text(json.dumps({"demo": {"transport": "streamable_http", "url": url, "oauth": True}}), encoding="utf-8")
+    return Engine.open(str(tmp_path / "s.db"), FakeModel(respond=lambda m: ai("x")), root=tmp_path)
+
+
+async def test_auth_authorizes_with_the_pasted_callback(tmp_path, oauth_url, monkeypatch, capsys):
+    async with engine_with_an_oauth_server(tmp_path, oauth_url) as engine:
+        seen = []
+        original = engine.mcp_authorize
+
+        async def recording(user_id, name):
+            seen.append(await original(user_id, name))
+            return seen[-1]
+
+        async def pasted(prompt):
+            return await approve(seen[-1])
+
+        monkeypatch.setattr(engine, "mcp_authorize", recording)
+        monkeypatch.setattr(cli, "ask", pasted)
+        await authorize(engine, "alice", "demo")
+        assert [s.status for s in await engine.mcp_status("alice")] == ["connected"]
+    out = capsys.readouterr().out
+    assert seen[0] in out and out.rstrip().endswith("authorized")
+
+
+async def test_auth_names_a_server_it_does_not_know(tmp_path, capsys):
+    async with Engine.open(str(tmp_path / "s.db"), FakeModel(respond=lambda m: ai("x")), root=tmp_path) as engine:
+        await authorize(engine, "alice", "nope")
+    assert "! no OAuth server named 'nope'" in capsys.readouterr().out
+
+
+async def test_auth_reports_a_pasted_address_that_does_not_work(tmp_path, oauth_url, monkeypatch, capsys):
+    async with engine_with_an_oauth_server(tmp_path, oauth_url) as engine:
+
+        async def pasted(prompt):
+            return "http://127.0.0.1:8765/callback?error=access_denied"
+
+        monkeypatch.setattr(cli, "ask", pasted)
+        await authorize(engine, "alice", "demo")
+    assert "! AuthFailed: the server refused: access_denied" in capsys.readouterr().out
+
+
+async def test_auth_survives_an_unexpected_failure_and_names_only_its_type(tmp_path, monkeypatch, capsys):
+    async with Engine.open(str(tmp_path / "s.db"), FakeModel(respond=lambda m: ai("x")), root=tmp_path) as engine:
+
+        async def boom(user_id, name):
+            raise ValueError("https://x.example/?token=TOPSECRET")
+
+        monkeypatch.setattr(engine, "mcp_authorize", boom)
+        await authorize(engine, "alice", "demo")
+    out = capsys.readouterr().out
+    assert "! ValueError" in out and "TOPSECRET" not in out

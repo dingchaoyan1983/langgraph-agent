@@ -4,7 +4,7 @@ import logging
 import pytest
 
 from lgagent import mcp_pool
-from lgagent.mcp_config import McpServer
+from lgagent.mcp_config import McpServer, RejectedUrl
 from lgagent.mcp_pool import McpPool
 from lgagent.tools import Toolset, call_tool
 from mcp_helpers import stdio_connection
@@ -170,3 +170,58 @@ async def test_closing_gives_up_on_a_connection_that_ignores_the_stop_signal(mon
     pool = McpPool(allow_private_urls=True)
     await pool.tools("alice", [server("a")], reserved=set())
     await asyncio.wait_for(pool.close(), 3)
+
+
+@pytest.mark.parametrize("url", ["https://10.0.0.1/x", "https://127.0.0.1/x", "https://localhost/x", "http://93.184.216.34/x"])
+async def test_the_guarded_client_refuses_urls_a_personal_server_may_not_reach(url):
+    client = mcp_pool.guarded_client(headers=None, timeout=None, auth=None)
+    try:
+        with pytest.raises(RejectedUrl):
+            await client.get(url)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.parametrize(
+    "personal, allow_private, guarded",
+    [(True, False, True), (True, True, False), (False, False, False)],
+)
+async def test_only_personal_servers_are_guarded_unless_private_urls_are_allowed(personal, allow_private, guarded, monkeypatch):
+    created = []
+
+    class Recorder(mcp_pool._Connection):
+        def __init__(self, server, auth=None, guarded=False):
+            created.append(guarded)
+            super().__init__(server, auth, guarded)
+
+    async def allow(url, *, allow_private):
+        return None
+
+    monkeypatch.setattr(mcp_pool, "_Connection", Recorder)
+    monkeypatch.setattr(mcp_pool, "check_url", allow)
+    pool = McpPool(allow_private_urls=allow_private, connect_timeout=0.5)
+    try:
+        await pool.tools("alice", [server("a", personal=personal, connection={"transport": "streamable_http", "url": "https://127.0.0.1:1/mcp"})], reserved=set())
+    finally:
+        await pool.close()
+    assert created == [guarded]
+
+
+async def test_a_failing_connection_does_not_remove_a_newer_one_for_the_same_key(monkeypatch):
+    class Slow(mcp_pool._Connection):
+        async def tools(self, timeout):
+            await asyncio.sleep(0.2)
+            raise RuntimeError("down")
+
+    monkeypatch.setattr(mcp_pool, "_Connection", Slow)
+    pool = McpPool(allow_private_urls=True)
+    web = server("a")
+    key = ("alice", "a", web.digest)
+    newer = object()
+    task = asyncio.create_task(pool.tools("alice", [web], reserved=set()))
+    await asyncio.sleep(0.05)
+    pool._connections[key] = newer  # what a concurrent authorization would have installed
+    assert await task == []
+    assert pool._connections.get(key) is newer
+    pool._connections.clear()
+    await pool.close()

@@ -1,4 +1,4 @@
-"""Custom events a Run publishes while a Subagent works. Every one carries the Subagent id."""
+"""Custom events a Run publishes. The task events come while a Subagent works and carry its id; `mcp.needs_auth` carries a server name."""
 
 from typing import TypedDict
 
@@ -10,6 +10,9 @@ TASK_FINISHED = "task.finished"
 TASK_FAILED = "task.failed"
 
 TASK_LIFECYCLE = {TASK_STARTED, TASK_FINISHED, TASK_FAILED}
+
+# An MCP server the user must authorize before the Run can use its tools: {"event": MCP_NEEDS_AUTH, "server": name}.
+MCP_NEEDS_AUTH = "mcp.needs_auth"
 
 
 class TaskEvent(TypedDict, total=False):

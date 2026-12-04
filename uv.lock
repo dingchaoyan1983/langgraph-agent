@@ -600,6 +600,7 @@ dependencies = [
     { name = "langchain-openai" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint-sqlite" },
+    { name = "mcp" },
     { name = "pyyaml" },
 ]
 
@@ -615,6 +616,7 @@ requires-dist = [
     { name = "langchain-openai", specifier = ">=1.8" },
     { name = "langgraph", specifier = ">=1.2" },
     { name = "langgraph-checkpoint-sqlite", specifier = ">=3.1" },
+    { name = "mcp", specifier = ">=1.30,<2" },
     { name = "pyyaml", specifier = ">=6.0.4" },
 ]
 

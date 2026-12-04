@@ -10,11 +10,13 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
-from .catalog import Catalog
+from .catalog import Catalog, McpStatus
 from .forms import FormField, InvalidAnswer, validate_answer
 from .graph import build_graph
-from .mcp_pool import McpPool
+from .mcp_credentials import CredentialStore
+from .mcp_pool import DEFAULT_REDIRECT_URI, McpPool
 from .subagent import subagent_thread
+from .tools import TOOL_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -106,14 +108,18 @@ class Engine:
         *,
         root: str | Path | None = None,
         allow_private_urls: bool = False,
+        oauth_redirect_uri: str = DEFAULT_REDIRECT_URI,
         max_steps: int = 50,
         run_timeout: float = 600.0,
         subagent_timeout: float = 120.0,
+        tool_timeout: float = TOOL_TIMEOUT,
     ) -> AsyncIterator["Engine"]:
         async with AsyncSqliteSaver.from_conn_string(db_path) as saver:
-            graph = build_graph(model, saver, max_steps=max_steps, subagent_timeout=subagent_timeout)
-            catalog = Catalog(Path(root) if root else None, McpPool(allow_private_urls=allow_private_urls))
-            engine = cls(graph, saver, catalog, max_steps, run_timeout)
+            graph = build_graph(model, saver, max_steps=max_steps, subagent_timeout=subagent_timeout, tool_timeout=tool_timeout)
+            credentials = CredentialStore(saver.conn, saver.lock)
+            await credentials.setup()
+            pool = McpPool(allow_private_urls=allow_private_urls, credentials=credentials, redirect_uri=oauth_redirect_uri)
+            engine = cls(graph, saver, Catalog(Path(root) if root else None, pool, credentials), max_steps, run_timeout)
             try:
                 yield engine
             finally:
@@ -133,9 +139,13 @@ class Engine:
     def _config(self, session_id: str) -> dict:
         return {"configurable": {"thread_id": session_id}, "recursion_limit": self._max_steps}
 
-    async def _check_user(self, session_id: str, user_id: str) -> None:
+    @staticmethod
+    def _require_valid_id(user_id: str) -> None:
         if not _USER_ID.fullmatch(user_id):
             raise InvalidUserId(user_id)
+
+    async def _check_user(self, session_id: str, user_id: str) -> None:
+        self._require_valid_id(user_id)
         # A starting Run has no checkpoint yet (its tools are still loading), so its owner is only known here.
         run = self._runs.get(session_id)
         if run and run.user_id != user_id:
@@ -175,6 +185,25 @@ class Engine:
     async def interrupted(self, session_id: str, *, user_id: str) -> bool:
         await self._check_user(session_id, user_id)
         return session_id not in self._runs and bool(await self._unanswered_calls(session_id))
+
+    async def mcp_status(self, user_id: str) -> list[McpStatus]:
+        """The MCP servers the user can use and how each stands."""
+        self._require_valid_id(user_id)
+        return await self._catalog.status(user_id)
+
+    async def mcp_authorize(self, user_id: str, name: str) -> str | None:
+        """Start authorizing one of the user's OAuth servers; returns the URL to open, or None when it is already authorized."""
+        self._require_valid_id(user_id)
+        return await self._catalog.authorize(user_id, name)
+
+    async def mcp_complete(self, user_id: str, name: str, callback_url: str) -> None:
+        """Finish an authorization with the URL the browser ended up on; raises `AuthFailed` when it did not work."""
+        self._require_valid_id(user_id)
+        await self._catalog.complete(user_id, name, callback_url)
+
+    async def mcp_cancel(self, user_id: str, name: str) -> None:
+        self._require_valid_id(user_id)
+        await self._catalog.cancel(user_id, name)
 
     async def _abandon(self, session_id: str) -> None:
         calls = await self._unanswered_calls(session_id)
@@ -257,7 +286,9 @@ class Engine:
             async with asyncio.timeout(self._run_timeout):
                 graph_input = await build()
                 config = self._config(session_id)
-                config["configurable"]["toolset"] = await self._catalog.toolset(user_id)
+                toolset = config["configurable"]["toolset"] = await self._catalog.toolset(user_id)
+                for notice in toolset.notices:
+                    await run.publish(("custom", notice))
                 # durability="sync" persists each step before the next starts, so a killed process leaves a clean checkpoint.
                 async for mode, chunk in self._graph.astream(
                     graph_input,
