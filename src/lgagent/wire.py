@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from .sessions import SessionInfo
+from .tools import kind_of_call, kind_of_result
 
 
 def event(type_: str, **data) -> dict:
@@ -29,8 +30,9 @@ def _update(node: str, update) -> list[dict]:
         return [event("form.requested", **i.value) for i in update]
     messages = update["messages"]
     if node == "agent":
-        return [event("tool.call", id=c["id"], name=c["name"], args=c["args"]) for c in messages[-1].tool_calls]
-    return [event("tool.result", id=m.tool_call_id, name=m.name, content=m.text, status=m.status) for m in messages]
+        last = messages[-1]
+        return [event("tool.call", id=c["id"], name=c["name"], args=c["args"], **kind_of_call(last, c)) for c in last.tool_calls]
+    return [event("tool.result", id=m.tool_call_id, name=m.name, content=m.text, status=m.status, **kind_of_result(m)) for m in messages]
 
 
 def to_events(mode: str, chunk) -> list[dict]:
@@ -59,7 +61,7 @@ def message_json(message: BaseMessage) -> dict:
         files = message.additional_kwargs.get("attachments")
         return {"role": "user", "text": message.text, **({"attachments": files} if files else {})}
     if isinstance(message, AIMessage):
-        calls = [{"id": c["id"], "name": c["name"], "args": c["args"]} for c in message.tool_calls]
+        calls = [{"id": c["id"], "name": c["name"], "args": c["args"], **kind_of_call(message, c)} for c in message.tool_calls]
         return {"role": "assistant", "text": message.text, "tool_calls": calls}
     # A Session holds nothing but these three kinds.
-    return {"role": "tool", "id": message.tool_call_id, "name": message.name, "content": message.text, "status": message.status}
+    return {"role": "tool", "id": message.tool_call_id, "name": message.name, "content": message.text, "status": message.status, **kind_of_result(message)}

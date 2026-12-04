@@ -31,7 +31,7 @@ from .mcp_credentials import CredentialStore
 from .mcp_pool import DEFAULT_REDIRECT_URI, McpPool
 from .sessions import SessionPage, SessionStore, make_title
 from .subagent import subagent_thread
-from .tools import TOOL_TIMEOUT
+from .tools import TOOL_TIMEOUT, kind_of_call
 
 logger = logging.getLogger(__name__)
 
@@ -258,7 +258,7 @@ class Engine:
         messages = await self._messages(session_id)
         answered = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
         last_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
-        return [c for c in (last_ai.tool_calls if last_ai else []) if c["id"] not in answered]
+        return [{**c, "kind": kind_of_call(last_ai, c)} for c in (last_ai.tool_calls if last_ai else []) if c["id"] not in answered]
 
     async def interrupted(self, session_id: str, *, user_id: str) -> bool:
         await self._check_user(session_id, user_id)
@@ -365,6 +365,7 @@ class Engine:
                     tool_call_id=c["id"],
                     name=c["name"],
                     status="error",
+                    additional_kwargs={"tool_kind": c["kind"]},
                 )
                 for c in calls
             ]

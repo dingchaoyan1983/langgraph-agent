@@ -103,7 +103,7 @@ agent-data/
 | `DELETE /mcp/{name}/authorize` | 取消进行中的授权，204 |
 | `GET /oauth/callback` | 浏览器授权后被重定向到这里，不带用户头 |
 
-SSE 的每一帧是 `data: {"type": ..., "data": {...}}`，事件有：`text.delta {text}`、`tool.call {id, name, args}`、`tool.result {id, name, content, status}`、`form.requested {form_id, fields}`、`task.started` / `task.delta` / `task.tool_call` / `task.tool_result` / `task.finished` / `task.failed`（都带 Subagent 的 `id`）、`mcp.needs_auth {server}`，最后一帧是 `run.done {}`、`run.interrupted {}`（被中断）或 `run.error {error: 异常类型名}`。Form 暂停时流以 `form.requested`、`run.done` 结束，回答后再用 `form/reply` 开一条新流。
+SSE 的每一帧是 `data: {"type": ..., "data": {...}}`，事件有：`text.delta {text}`、`tool.call {id, name, args, kind, server?}`、`tool.result {id, name, content, status, kind, server?}`、`form.requested {form_id, fields}`、`task.started` / `task.delta` / `task.tool_call` / `task.tool_result` / `task.finished` / `task.failed`（都带 Subagent 的 `id`）、`mcp.needs_auth {server}`，最后一帧是 `run.done {}`、`run.interrupted {}`（被中断）或 `run.error {error: 异常类型名}`。Form 暂停时流以 `form.requested`、`run.done` 结束，回答后再用 `form/reply` 开一条新流。
 
 错误：401 缺 `X-User-Id`；400 id、游标、请求体、答案或文件不合法（文件的原因写在 `error` 里）；404 不是你的 Session、不存在的 Session 或附件（响应完全相同，不透露它存在；发消息和创建除外，见下）、没有这个 OAuth 服务；409 Session 正忙、有待答 Form、没有待答 Form、没有可续跑的 Run；413 请求体超过上限（发消息的上限是附件个数 × 单个大小 × 4/3 + 64KB，默认约 33MB；回答 Form、取消 Form、粘贴回调地址这几个小请求只有 64KB；都是不读完就拒绝）。这些都在流开始前返回；流开始后的失败以最后一帧 `run.error` 到达，HTTP 状态仍是 200。第一个事件产生之前不会发响应头（Run 正在加载 MCP 工具）。
 
@@ -111,5 +111,6 @@ SSE 的每一帧是 `data: {"type": ..., "data": {...}}`，事件有：`text.del
 - OAuth：授权地址里的重定向地址是 `{public-url}/oauth/callback`，`--public-url`（或环境变量 `LG_PUBLIC_URL`）默认 `http://127.0.0.1:<port>`，所以浏览器与服务不在同一台机器时必须设置它。浏览器回来时按 URL 里一次性的 `state` 找到对应的授权并完成，不需要用户头；回调页打不开时，仍可以用 `authorize/complete` 贴地址。改了 `public-url` 之后，已动态注册的旧客户端要手工清理（同 `LG_OAUTH_REDIRECT_URI`）。
 - 除了创建和发消息，所有对 Session 的操作（读历史、读 Subagent、`events`、`resume`、回答或取消 Form、`interrupt`、删除）都先看它是不是登记给你的，不是就 404，所以分不出“不存在”和“别人的”。没有登记归属的旧 Session 也是 404（附件下载也一样）。认领它的办法是向它发消息：检查点里记着 `user_id` 的，只有原主发消息才会认领成功；从来没有过归属的，由第一个向它发消息的人认领。
 - 发消息允许自选 session id 并隐式创建它，所以自选的 id 可以被探测到是否已被占用（向别人的 id 发消息是 404，向没人用的 id 发消息是 200）。要避开这一点，用 `POST /sessions` 返回的 uuid（猜不到）。
+- **工具种类**：`tool.call`、`tool.result`、`task.tool_call`、`task.tool_result` 和历史里的 `tool_calls`、工具消息都带 `kind`，取值是 `builtin`（内置）、`skill`（`Skill` 工具）、`mcp`（MCP 服务的工具，同时带 `server`，是配置里的服务名，不用从工具名里拆）、`subagent`（`Task`）、`form`（`AskForm`）、`unknown`（模型编造的工具名，Subagent 里对 `Task` 或 `AskForm` 的调用——它没有这两个工具，或这一功能之前存下的旧消息）。种类是调用发生时由 Run 记在对话里的（模型回复的 `additional_kwargs["tool_kinds"]`，工具结果的 `additional_kwargs["tool_kind"]`），所以之后改了 Skill 或 MCP 配置，历史里的种类不变。Subagent 里的调用（`task.tool_call`、`task.tool_result`、Subagent 的历史）按同样的规则带 `kind`；因进程被杀而被放弃的调用，补上的结果消息带的是那次调用原来的种类。
 - 附件按内容校验类型，下载时用校验过的类型并带 `nosniff`。
 - 命令行里不能把 Session 命名为 `serve`。

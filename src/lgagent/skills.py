@@ -9,6 +9,7 @@ import yaml
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
+from .tools import SKILL
 logger = logging.getLogger(__name__)
 
 NAME = re.compile(r"[a-z0-9-]{1,64}")
@@ -153,4 +154,5 @@ def skill_tool(skills: dict[str, Skill]) -> StructuredTool:
             f"Available skills:\n{listing}"
         ),
         args_schema=SkillArgs,
+        metadata=SKILL.as_dict(),
     )

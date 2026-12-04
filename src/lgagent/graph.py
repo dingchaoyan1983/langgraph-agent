@@ -20,7 +20,7 @@ from .events import (
     task_event,
 )
 from .subagent import build_subagent, subagent_thread
-from .tools import AskForm, Task, call_tool
+from .tools import FORM, SUBAGENT, AskForm, Task, ToolKind, call_tool, kind_of_call, kind_of_result, with_kinds
 
 logger = logging.getLogger(__name__)
 
@@ -40,10 +40,16 @@ SEND_NODES = ["tools", "task", "ask_form"]
 NODE_OF_TOOL = {"Task": "task", "AskForm": "ask_form"}
 
 
-def _tool_message(call: dict, content: str, *, error: bool = False) -> dict:
+def _tool_message(call: dict, content: str, kind: ToolKind, *, error: bool = False) -> dict:
     return {
         "messages": [
-            ToolMessage(content, tool_call_id=call["id"], name=call["name"], status="error" if error else "success")
+            ToolMessage(
+                content,
+                tool_call_id=call["id"],
+                name=call["name"],
+                status="error" if error else "success",
+                additional_kwargs={"tool_kind": kind.as_dict()},
+            )
         ]
     }
 
@@ -54,7 +60,8 @@ def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_
     async def agent(state: MessagesState, config: RunnableConfig):
         bound = model.bind_tools([AskForm, Task, *config["configurable"]["toolset"].tools])
         history = await with_attachments(state["messages"], config["configurable"]["attachments"])
-        return {"messages": [await bound.ainvoke([SystemMessage(AGENT_PROMPT), *history])]}
+        reply = await bound.ainvoke([SystemMessage(AGENT_PROMPT), *history])
+        return {"messages": [with_kinds(reply, config["configurable"]["toolset"])]}
 
     def route(state: MessagesState):
         calls = state["messages"][-1].tool_calls
@@ -71,7 +78,7 @@ def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_
         try:
             spec = Task.model_validate(call["args"])
         except ValueError as err:
-            return _tool_message(call, f"Invalid task: {err}", error=True)
+            return _tool_message(call, f"Invalid task: {err}", SUBAGENT, error=True)
         write(task_event(TASK_STARTED, call["id"], description=spec.description))
         # shortcut: a task node re-run after a crash appends to the same transcript; check the thread state first if that ever matters.
         thread = subagent_thread(config["configurable"]["thread_id"], call["id"])
@@ -93,30 +100,30 @@ def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_
                     elif "subagent" in chunk:
                         result = chunk["subagent"]["messages"][-1]
                         for tool_call in result.tool_calls:
-                            write(task_event(TASK_TOOL_CALL, call["id"], name=tool_call["name"], args=tool_call["args"]))
+                            write(task_event(TASK_TOOL_CALL, call["id"], name=tool_call["name"], args=tool_call["args"], **kind_of_call(result, tool_call)))
                     elif "tools" in chunk:
                         for message in chunk["tools"]["messages"]:
-                            write(task_event(TASK_TOOL_RESULT, call["id"], name=message.name, content=message.content))
+                            write(task_event(TASK_TOOL_RESULT, call["id"], name=message.name, content=message.content, **kind_of_result(message)))
             if result is None:
                 raise RuntimeError("Subagent produced no answer")
         except Exception as err:
             logger.warning("subagent %s failed", call["id"], exc_info=err)
             write(task_event(TASK_FAILED, call["id"]))
-            return _tool_message(call, f"Subagent failed: {str(err) or type(err).__name__}", error=True)
+            return _tool_message(call, f"Subagent failed: {str(err) or type(err).__name__}", SUBAGENT, error=True)
         write(task_event(TASK_FINISHED, call["id"]))
-        return _tool_message(call, result.text)
+        return _tool_message(call, result.text, SUBAGENT)
 
     def ask_form(payload: dict):
         call = payload["call"]
         try:
             form = AskForm.model_validate(call["args"])
         except ValueError as err:
-            return _tool_message(call, f"Invalid form: {err}", error=True)
+            return _tool_message(call, f"Invalid form: {err}", FORM, error=True)
         # On resume this node re-runs from the top, so nothing before interrupt() may have side effects.
         reply = interrupt({"form_id": call["id"], "fields": [f.model_dump() for f in form.fields]})
         if "cancelled" in reply:
-            return _tool_message(call, f"User cancelled this question: {reply['cancelled']}", error=True)
-        return _tool_message(call, json.dumps(reply["answer"], ensure_ascii=False))
+            return _tool_message(call, f"User cancelled this question: {reply['cancelled']}", FORM, error=True)
+        return _tool_message(call, json.dumps(reply["answer"], ensure_ascii=False), FORM)
 
     graph = StateGraph(State)
     graph.add_node("agent", agent)

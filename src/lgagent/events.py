@@ -23,6 +23,8 @@ class TaskEvent(TypedDict, total=False):
     name: str  # task.tool_call, task.tool_result
     args: dict  # task.tool_call
     content: str  # task.tool_result
+    kind: str  # task.tool_call, task.tool_result: builtin, skill, mcp, subagent, form or unknown
+    server: str  # task.tool_call, task.tool_result of an MCP tool
 
 
 def task_event(event: str, subagent_id: str, **fields) -> TaskEvent:

@@ -132,8 +132,8 @@ async def test_a_tool_run_streams_the_call_the_result_and_the_answer(db):
     async with serving(db, FakeModel(respond=respond)) as (http, _):
         response = await http.post("/sessions/s1/messages", json={"text": "2+3?"})
         assert frames(response) == [
-            {"type": "tool.call", "data": {"id": "c1", "name": "add", "args": {"a": 2, "b": 3}}},
-            {"type": "tool.result", "data": {"id": "c1", "name": "add", "content": "5", "status": "success"}},
+            {"type": "tool.call", "data": {"id": "c1", "name": "add", "args": {"a": 2, "b": 3}, "kind": "builtin"}},
+            {"type": "tool.result", "data": {"id": "c1", "name": "add", "content": "5", "status": "success", "kind": "builtin"}},
             {"type": "text.delta", "data": {"text": "sum=5"}},
             {"type": "run.done", "data": {}},
         ]
@@ -331,3 +331,19 @@ async def test_routes_that_take_small_bodies_refuse_large_ones(db, path):
         await http.post("/sessions/s1/messages", json={"text": "hi"})  # the Session has to exist for its routes to be reached
         response = await http.post(path, json={"answer": {"x": "y" * 70_000}, "message": "y" * 70_000, "callback_url": "y" * 70_000})
         assert (response.status_code, response.json()) == (413, {"error": "the body is too large"})
+
+
+async def test_the_history_says_what_kind_of_tool_each_call_and_result_was(db):
+    def respond(messages):
+        if isinstance(messages[-1], ToolMessage):
+            return ai("done")
+        return calls(("c1", "add", {"a": 2, "b": 3}), ("c2", "Task", {"description": "x", "prompt": "p"}), ("c3", "nope", {}))
+
+    def sub_answer(messages):
+        return ai("sub done") if is_subagent(messages) else respond(messages)
+
+    async with serving(db, FakeModel(respond=sub_answer)) as (http, _):
+        await http.post("/sessions/s1/messages", json={"text": "go"})
+        messages = (await http.get("/sessions/s1/messages")).json()["messages"]
+        assert [(c["name"], c["kind"]) for c in messages[1]["tool_calls"]] == [("add", "builtin"), ("Task", "subagent"), ("nope", "unknown")]
+        assert sorted((m["name"], m["kind"]) for m in messages if m["role"] == "tool") == [("Task", "subagent"), ("add", "builtin"), ("nope", "unknown")]

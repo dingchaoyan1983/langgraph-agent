@@ -21,6 +21,7 @@ from .mcp_oauth import (
     seed_client,
     state_of,
 )
+from .tools import ToolKind
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,8 @@ class _Connection:
         try:
             async with client.session(server.name) as session:
                 tools = await load_mcp_tools(session, server_name=server.name, tool_name_prefix=True)
+                for tool in tools:  # a tool's name only says which server it is from when the server's own name has no underscore in it
+                    tool.metadata = {**(tool.metadata or {}), **ToolKind("mcp", server.name).as_dict()}
                 self._ready.set_result(tools)
                 await self._stop.wait()
         except Exception as err:
