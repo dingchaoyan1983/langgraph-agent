@@ -114,3 +114,24 @@ SSE 的每一帧是 `data: {"type": ..., "data": {...}}`，事件有：`text.del
 - **工具种类**：`tool.call`、`tool.result`、`task.tool_call`、`task.tool_result` 和历史里的 `tool_calls`、工具消息都带 `kind`，取值是 `builtin`（内置）、`skill`（`Skill` 工具）、`mcp`（MCP 服务的工具，同时带 `server`，是配置里的服务名，不用从工具名里拆）、`subagent`（`Task`）、`form`（`AskForm`）、`unknown`（模型编造的工具名，Subagent 里对 `Task` 或 `AskForm` 的调用——它没有这两个工具，或这一功能之前存下的旧消息）。种类是调用发生时由 Run 记在对话里的（模型回复的 `additional_kwargs["tool_kinds"]`，工具结果的 `additional_kwargs["tool_kind"]`），所以之后改了 Skill 或 MCP 配置，历史里的种类不变。Subagent 里的调用（`task.tool_call`、`task.tool_result`、Subagent 的历史）按同样的规则带 `kind`；因进程被杀而被放弃的调用，补上的结果消息带的是那次调用原来的种类。
 - 附件按内容校验类型，下载时用校验过的类型并带 `nosniff`。
 - 命令行里不能把 Session 命名为 `serve`。
+
+## Playground（网页）
+
+`playground/` 是一个 React + Vite + TypeScript 的网页，用来看引擎的效果：会话列表、流式对话、工具调用（带种类徽标）、Subagent 的过程、Form、附件、停止与续跑、MCP 服务和授权。它只用上面的 HTTP 接口，不改引擎。
+
+```powershell
+uv run lgagent serve                  # 终端 1：引擎，默认 http://127.0.0.1:8000（需要 DMXAPI_API_KEY）
+cd playground; pnpm install; pnpm dev # 终端 2：网页，http://localhost:5173
+```
+
+页面通过 Vite 的代理访问引擎，所以没有跨域要配；引擎不在默认地址时设环境变量 `LGAGENT_URL`。`pnpm test` 跑单元测试，`pnpm typecheck` 做类型检查，`pnpm build` 构建。
+
+- **用户**：左上角的输入框就是请求头 `X-User-Id`（只能含 `A-Za-z0-9_-`），存在浏览器里，默认 `alice`。换成别的用户，会话和 MCP 授权都是各自的。
+- **工具种类**：每个工具调用有徽标——内置、Skill、MCP（带服务名）、Subagent、提问、未知。Subagent 的卡片展开能看到它自己调用的工具；刷新页面后没有实时事件，卡片上有"查看 Subagent 的过程"，从它自己的历史里读。
+- **停止与续跑**：生成时按钮变成"停止"；Run 被打断（比如引擎重启）后，页面提示"继续"，直接发新消息则放弃它。运行中刷新页面，会重新接上这个 Run（`GET events`），从这个 Run 的开头回放。
+- **MCP 授权**：侧栏列出能用的 MCP 服务，需要授权的有"授权"按钮，会开一个新窗口走授权页；授权服务器把浏览器重定向回引擎的 `/oauth/callback`（默认 `http://127.0.0.1:8000`，浏览器必须访问得到，不然给 `lgagent serve` 配 `--public-url`），页面轮询状态自动更新。回不来时，在等待的 3 分钟内把浏览器最后的地址贴进输入框也可以完成。
+- **附件**：📎 选文件（图片和文本，最多 5 个、每个 5MB，与引擎默认一致），发出后点标签预览或下载；文件是用请求头取回再显示的，不是直接链接。
+
+不需要模型 key 的演示：`uv run python tests/playground_demo.py --port 8000` 起一个用脚本化模型的引擎，再 `pnpm dev`。在页面里发 `tools`（一次调用内置、Skill、MCP 和不存在的工具）、`subagent`、`form`、`slow`（30 秒，用来试"停止"）、`whoami`（授权 `demo` 之后调用它的 OAuth 工具），其余消息回显（小写）。关键字出现在消息里（包括附件的内容和文件名）就会触发。
+
+限制：重新接上一个在 Form 回答之后、或被"继续"之后才接着跑的 Run 时，只看得到这个 Run 自己的部分（回放从那个 Run 的开头开始，而页面是从最后一条用户消息之后重建的）；工具结果只显示前 2000 个字符。
