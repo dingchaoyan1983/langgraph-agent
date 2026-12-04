@@ -9,6 +9,7 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.types import Send, interrupt
 
+from .attachments import with_attachments
 from .events import (
     TASK_DELTA,
     TASK_FAILED,
@@ -52,7 +53,8 @@ def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_
 
     async def agent(state: MessagesState, config: RunnableConfig):
         bound = model.bind_tools([AskForm, Task, *config["configurable"]["toolset"].tools])
-        return {"messages": [await bound.ainvoke([SystemMessage(AGENT_PROMPT), *state["messages"]])]}
+        history = await with_attachments(state["messages"], config["configurable"]["attachments"])
+        return {"messages": [await bound.ainvoke([SystemMessage(AGENT_PROMPT), *history])]}
 
     def route(state: MessagesState):
         calls = state["messages"][-1].tool_calls

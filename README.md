@@ -24,9 +24,19 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 
 护栏（`Engine.open` 的参数）：`max_steps`（默认 50）、`run_timeout`（默认 600 秒）、`subagent_timeout`（默认 120 秒）、`tool_timeout`（默认 120 秒，单个工具调用的上限，超时得到 `Tool failed: TimeoutError`）。主 Run 达到上限时订阅者收到 `GraphRecursionError` 或 `TimeoutError`；Subagent 达到上限或超时时，父 Agent 收到一条 `Subagent failed: ...` 的错误工具结果并继续。
 
+## Session 与附件
+
+`Engine` 在数据库里登记每个 Session（`sessions` 表：归属、标题、创建与最近使用的时间），对话本身仍在检查点里。
+
+- `create_session(user_id=)` 返回一个新的、归属该用户的空 Session id（uuid）。直接向一个新 id `send` 也会登记它，标题取第一条消息的前 80 个字符（只有附件时取第一个文件名）。两个用户同时向同一个新 id 发消息，只有一个成功，另一个得到 `WrongUser`。
+- `list_sessions(user_id=, limit=20, cursor=None)` 按最近使用倒序分页，返回 `SessionPage(sessions, next_cursor)`，`SessionInfo` 带 `running`；游标不合法得到 `InvalidCursor`。启动时会把登记表出现之前就存在的 Session 补进去（创建时间用最后一个检查点的时间；从来没有归属的旧 Session 要等有人向它发消息才出现）。
+- `interrupt(session_id, user_id=)` 取消进行中的 Run，等它结束，返回是否真有 Run 在跑。订阅者的流以 `RunInterrupted` 结束。它留下的状态与进程被杀时相同：有未完成的工具调用时可以 `resume`，直接发新消息则放弃它们。待答 Form 不算进行中的 Run，仍然用 `cancel`。
+- `delete_session(session_id, user_id=)` 删除对话、所有 Subagent 的对话、附件和登记。Run 进行中得到 `SessionBusy`，不存在得到 `SessionNotFound`。删除后这个 id 对任何人都是空闲的。
+- `send(..., attachments=[Attachment(name, data)])` 让消息带文件。允许图片（png、jpg、jpeg、webp、gif，按文件头校验）和 UTF-8 文本（txt、md、json、csv、log、yaml、ts、tsx、js、jsx、py、go、java）；名字会去掉目录；默认每条消息最多 5 个、每个最多 5MB（`Engine.open(max_attachments=, max_attachment_bytes=)`）。不合格得到 `InvalidAttachment`，并且什么都不会存。字节存在 `attachments` 表里，对话里的消息只带引用（`additional_kwargs["attachments"]`：`id`、`name`、`mime`、`size`）。每次调模型时才把文件读出来：文本内联进消息，图片以 data URL 给模型，所以检查点不会带着 base64。`attachment(session_id, attachment_id, user_id=)` 读回文件。Subagent 看不到附件。
+
 ## 用户、Skill 与 MCP
 
-引擎按 `user_id` 隔离 MCP 和 Skill，但不核验身份，由调用方负责。所有 `Engine` 方法都要传关键字参数 `user_id`（只能含 `A-Za-z0-9_-`，最长 64 个字符）。`session_id` 同样只能含这些字符，因为 Subagent 的线程 id 是 `{session_id}:{subagent_id}`，带 `:` 的 session id 会让别的用户碰到它；不合法的得到 `InvalidSessionId`。Session 在第一次 `send` 时绑定用户，别的用户访问它会得到 `WrongUser`。CLI 用 `--user <id>`，默认 `default`。
+引擎按 `user_id` 隔离 MCP 和 Skill，但不核验身份，由调用方负责。所有 `Engine` 方法都要传关键字参数 `user_id`（只能含 `A-Za-z0-9_-`，最长 64 个字符）。`session_id` 同样只能含这些字符，因为 Subagent 的线程 id 是 `{session_id}:{subagent_id}`，带 `:` 的 session id 会让别的用户碰到它；不合法的得到 `InvalidSessionId`。Session 归属第一个登记它的用户（`create_session` 或第一次 `send`），别的用户访问它会得到 `WrongUser`。CLI 用 `--user <id>`，默认 `default`。
 
 `Engine.open(..., root=目录)` 按下面的结构读取（CLI 用环境变量 `LG_ROOT`，默认 `./agent-data`），每次 `send` / `reply` / `cancel` / `resume` 开始前重新读一次，改了文件下一个 Run 就生效。同名时个人优先。
 
@@ -68,17 +78,23 @@ agent-data/
 
 ## HTTP 服务
 
-`uv run lgagent serve` 把 Engine 暴露成 HTTP + SSE（`src/lgagent/server.py`）。它**信任 `X-User-Id` 请求头，不做认证、不做 TLS、不限请求体大小**：默认只监听 `127.0.0.1`，对外提供时要放在会做认证的网关后面，由网关写入这个头。`user_id` 和 `session_id` 的字符规则同上，不合法得到 400。
+`uv run lgagent serve` 把 Engine 暴露成 HTTP + SSE（`src/lgagent/server.py`）。它**信任 `X-User-Id` 请求头，不做认证、不做 TLS**：默认只监听 `127.0.0.1`，对外提供时要放在会做认证的网关后面，由网关写入这个头。`user_id` 和 `session_id` 的字符规则同上，不合法得到 400。
 
 | 请求 | 作用 |
 |---|---|
 | `GET /health` | 健康检查，不需要用户 |
-| `POST /sessions/{id}/messages` `{"text": "..."}` | 发消息，响应是这个 Run 的 SSE 流 |
+| `POST /sessions` | 创建一个空 Session，201 `{"session_id": ...}` |
+| `GET /sessions?limit=20&cursor=` | `{"sessions": [{"id", "title", "created_at", "updated_at", "running"}], "next_cursor": 游标或 null}`，最近使用的在前 |
+| `DELETE /sessions/{id}` | 删除 Session（对话、Subagent、附件），204；Run 进行中是 409 |
+| `POST /sessions/{id}/messages` `{"text": "...", "attachments": [{"name", "data": base64}]}` | 发消息，响应是这个 Run 的 SSE 流；`text` 和 `attachments` 至少要有一个 |
+| `POST /sessions/{id}/interrupt` | 中断进行中的 Run，204（没有 Run 时什么也不做）；那条流以 `run.interrupted` 结束 |
 | `POST /sessions/{id}/form/reply` `{"answer": {...}}` | 回答待答 Form，响应是接着跑的 SSE 流 |
 | `POST /sessions/{id}/form/cancel` `{"message": "..."}`（可省略） | 取消待答 Form，响应同上 |
 | `POST /sessions/{id}/resume` | 续跑被打断的 Run，响应同上 |
 | `GET /sessions/{id}/events` | 从头接上正在进行的 Run（断线重连用）；没有 Run 时只有一条 `run.done` |
-| `GET /sessions/{id}/messages` | `{"messages": [...], "form": 待答 Form 或 null, "interrupted": bool}` |
+| `GET /sessions/{id}/messages` | `{"messages": [...], "form": 待答 Form 或 null, "interrupted": bool}`；带文件的用户消息有 `attachments: [{id, name, mime, size}]`，没有文件内容 |
+| `GET /sessions/{id}/attachments/{attachment_id}` | 下载原文件 |
+| `GET /sessions/{id}/attachments/{attachment_id}/preview` | 内联预览；文本最多 100KB，`X-Preview-Truncated` 说明是否被截断 |
 | `GET /sessions/{id}/subagents/{subagent_id}/messages` | 某个 Subagent 的完整过程 |
 | `GET /mcp` | `{"servers": [{"name", "personal", "oauth", "status"}]}` |
 | `POST /mcp/{name}/authorize` | `{"url": 授权地址或 null}`，null 表示已授权 |
@@ -86,10 +102,11 @@ agent-data/
 | `DELETE /mcp/{name}/authorize` | 取消进行中的授权，204 |
 | `GET /oauth/callback` | 浏览器授权后被重定向到这里，不带用户头 |
 
-SSE 的每一帧是 `data: {"type": ..., "data": {...}}`，事件有：`text.delta {text}`、`tool.call {id, name, args}`、`tool.result {id, name, content, status}`、`form.requested {form_id, fields}`、`task.started` / `task.delta` / `task.tool_call` / `task.tool_result` / `task.finished` / `task.failed`（都带 Subagent 的 `id`）、`mcp.needs_auth {server}`，最后一帧是 `run.done {}` 或 `run.error {error: 异常类型名}`。Form 暂停时流以 `form.requested`、`run.done` 结束，回答后再用 `form/reply` 开一条新流。
+SSE 的每一帧是 `data: {"type": ..., "data": {...}}`，事件有：`text.delta {text}`、`tool.call {id, name, args}`、`tool.result {id, name, content, status}`、`form.requested {form_id, fields}`、`task.started` / `task.delta` / `task.tool_call` / `task.tool_result` / `task.finished` / `task.failed`（都带 Subagent 的 `id`）、`mcp.needs_auth {server}`，最后一帧是 `run.done {}`、`run.interrupted {}`（被中断）或 `run.error {error: 异常类型名}`。Form 暂停时流以 `form.requested`、`run.done` 结束，回答后再用 `form/reply` 开一条新流。
 
-错误：401 缺 `X-User-Id`；400 id、请求体或答案不合法；404 不是你的 Session（与不存在的响应相同，不透露它存在）或没有这个 OAuth 服务；409 Session 正忙、有待答 Form、没有待答 Form、没有可续跑的 Run。这些都在流开始前返回；流开始后的失败以最后一帧 `run.error` 到达，HTTP 状态仍是 200。第一个事件产生之前不会发响应头（Run 正在加载 MCP 工具）。
+错误：401 缺 `X-User-Id`；400 id、游标、请求体、答案或文件不合法（文件的原因写在 `error` 里）；404 不是你的 Session、不存在的 Session 或附件（响应相同，不透露它存在）、没有这个 OAuth 服务；409 Session 正忙、有待答 Form、没有待答 Form、没有可续跑的 Run；413 请求体超过上限（发消息的上限是附件个数 × 单个大小 × 4/3 + 64KB，默认约 33MB；回答 Form、取消 Form、粘贴回调地址这几个小请求只有 64KB；都是不读完就拒绝）。这些都在流开始前返回；流开始后的失败以最后一帧 `run.error` 到达，HTTP 状态仍是 200。第一个事件产生之前不会发响应头（Run 正在加载 MCP 工具）。
 
 - 客户端断开不会取消 Run，用 `GET events` 接回；进程收到 Ctrl+C / SIGTERM 最多 5 秒内退出，进行中的 Run 被取消，之后可以 `resume`。
 - OAuth：授权地址里的重定向地址是 `{public-url}/oauth/callback`，`--public-url`（或环境变量 `LG_PUBLIC_URL`）默认 `http://127.0.0.1:<port>`，所以浏览器与服务不在同一台机器时必须设置它。浏览器回来时按 URL 里一次性的 `state` 找到对应的授权并完成，不需要用户头；回调页打不开时，仍可以用 `authorize/complete` 贴地址。改了 `public-url` 之后，已动态注册的旧客户端要手工清理（同 `LG_OAUTH_REDIRECT_URI`）。
+- 附件按内容校验类型，下载时用校验过的类型并带 `nosniff`。
 - 命令行里不能把 Session 命名为 `serve`。

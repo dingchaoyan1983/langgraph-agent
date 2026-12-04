@@ -1,6 +1,10 @@
 """What the HTTP layer sends: Engine items and messages as plain JSON, so clients never see LangGraph's own shapes."""
 
+from datetime import UTC, datetime
+
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+
+from .sessions import SessionInfo
 
 
 def event(type_: str, **data) -> dict:
@@ -9,6 +13,10 @@ def event(type_: str, **data) -> dict:
 
 def done() -> dict:
     return event("run.done")
+
+
+def interrupted() -> dict:
+    return event("run.interrupted")
 
 
 def failed(err: Exception) -> dict:
@@ -38,9 +46,18 @@ def to_events(mode: str, chunk) -> list[dict]:
     return []
 
 
+def _iso(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, UTC).isoformat()
+
+
+def session_json(info: SessionInfo) -> dict:
+    return {"id": info.id, "title": info.title, "created_at": _iso(info.created_at), "updated_at": _iso(info.updated_at), "running": info.running}
+
+
 def message_json(message: BaseMessage) -> dict:
     if isinstance(message, HumanMessage):
-        return {"role": "user", "text": message.text}
+        files = message.additional_kwargs.get("attachments")
+        return {"role": "user", "text": message.text, **({"attachments": files} if files else {})}
     if isinstance(message, AIMessage):
         calls = [{"id": c["id"], "name": c["name"], "args": c["args"]} for c in message.tool_calls]
         return {"role": "assistant", "text": message.text, "tool_calls": calls}

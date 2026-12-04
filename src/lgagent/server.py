@@ -1,11 +1,13 @@
 import argparse
 import asyncio
+import base64
 import html
 import json
 import logging
 import os
 from contextlib import aclosing
 from dataclasses import asdict
+from urllib.parse import quote
 
 import uvicorn
 from sse_starlette import EventSourceResponse
@@ -14,16 +16,33 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from .attachments import Attachment, AttachmentNotFound, InvalidAttachment
 from .catalog import UnknownServer
 from .cli import DB_PATH, ROOT
-from .engine import Engine, FormPending, InvalidSessionId, InvalidUserId, NoPendingForm, NothingToResume, SessionBusy, WrongUser
+from .engine import (
+    Engine,
+    FormPending,
+    InvalidSessionId,
+    InvalidUserId,
+    NoPendingForm,
+    NothingToResume,
+    RunInterrupted,
+    SessionBusy,
+    SessionNotFound,
+    WrongUser,
+)
 from .forms import InvalidAnswer
 from .mcp_oauth import AuthFailed
 from .models import make_model
-from .wire import done, failed, message_json, to_events
+from .sessions import InvalidCursor
+from .wire import done, failed, interrupted, message_json, session_json, to_events
 
 
 class BadRequest(Exception):
+    pass
+
+
+class BodyTooLarge(Exception):
     pass
 
 
@@ -39,6 +58,11 @@ _REFUSALS: dict[type[Exception], tuple[int, str | None]] = {
     NothingToResume: (409, "nothing to resume"),
     InvalidAnswer: (400, None),
     BadRequest: (400, None),
+    BodyTooLarge: (413, "the body is too large"),
+    InvalidAttachment: (400, None),  # its text is ours
+    AttachmentNotFound: (404, "not found"),
+    SessionNotFound: (404, "not found"),
+    InvalidCursor: (400, "invalid cursor"),
     UnknownServer: (404, "no such OAuth server"),
     AuthFailed: (400, None),  # its text is ours, never the server's
 }
@@ -53,9 +77,23 @@ def _refuse(err: Exception) -> Response:
     return _error(status, message or str(err))
 
 
-async def _json_body(request: Request, *, optional: bool = False) -> dict:
-    # shortcut: the whole body is read with no size limit, so the gateway in front must cap it; cap it here if the server is ever exposed directly.
-    raw = await request.body()
+async def _read(request: Request, limit: int) -> bytes:
+    try:
+        if int(request.headers.get("content-length") or 0) > limit:
+            raise BodyTooLarge
+    except ValueError:
+        raise BadRequest("invalid Content-Length") from None
+    chunks, size = [], 0
+    async for chunk in request.stream():  # a body without a Content-Length is counted as it comes
+        size += len(chunk)
+        if size > limit:
+            raise BodyTooLarge
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _json_body(request: Request, limit: int, *, optional: bool = False) -> dict:
+    raw = await _read(request, limit)
     if optional and not raw:
         return {}
     try:
@@ -79,7 +117,7 @@ async def _events(source):
         # A refusal can only come before the first event; it must reach _sse as an exception then, and be an ordinary failure after.
         if not started and isinstance(err, tuple(_REFUSALS)):
             raise
-        yield failed(err)
+        yield interrupted() if isinstance(err, RunInterrupted) else failed(err)
         return
     yield done()
 
@@ -119,11 +157,77 @@ def _guarded(handler):
     return wrapper
 
 
+def _files(items) -> list[Attachment]:
+    if not isinstance(items, list):
+        raise BadRequest("attachments must be a list")
+    files = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("data"), str):
+            raise BadRequest("each attachment needs a name and base64 data")
+        try:
+            files.append(Attachment(item["name"], base64.b64decode(item["data"], validate=True)))
+        except ValueError:  # binascii.Error, or a character that is not ASCII at all
+            raise BadRequest(f"attachment {item['name']} is not valid base64") from None
+    return files
+
+
+def _content_disposition(kind: str, name: str) -> str:
+    return f"{kind}; filename*=UTF-8''{quote(name)}"
+
+
+PREVIEW_TEXT_BYTES = 100 * 1024
+SMALL_BODY = 64 * 1024  # an answer, a cancel message or a callback URL
+MAX_LIMIT_DIGITS = 9
+
+
 def create_app(engine: Engine) -> Starlette:
     """The HTTP face of an Engine. It trusts `X-User-Id` and does no authentication: run it behind something that does."""
+    # What the most files a message may carry come to in base64, plus room for the rest of the JSON.
+    body_limit = engine.max_attachments * engine.max_attachment_bytes * 4 // 3 + 64 * 1024
 
     async def health(request: Request) -> Response:
         return JSONResponse({"status": "ok"})
+
+    @_guarded
+    async def create_session(request: Request, user_id: str) -> Response:
+        return JSONResponse({"session_id": await engine.create_session(user_id=user_id)}, status_code=201)
+
+    @_guarded
+    async def list_sessions(request: Request, user_id: str) -> Response:
+        limit = request.query_params.get("limit", "20")
+        if not (limit.isascii() and limit.isdecimal() and len(limit) <= MAX_LIMIT_DIGITS) or int(limit) < 1:
+            raise BadRequest("limit must be a positive integer")
+        cursor = request.query_params.get("cursor") or None  # `?cursor=` is the first page
+        page = await engine.list_sessions(user_id=user_id, limit=int(limit), cursor=cursor)
+        return JSONResponse({"sessions": [session_json(s) for s in page.sessions], "next_cursor": page.next_cursor})
+
+    @_guarded
+    async def delete_session(request: Request, user_id: str) -> Response:
+        await engine.delete_session(request.path_params["session_id"], user_id=user_id)
+        return Response(status_code=204)
+
+    @_guarded
+    async def interrupt(request: Request, user_id: str) -> Response:
+        await engine.interrupt(request.path_params["session_id"], user_id=user_id)
+        return Response(status_code=204)
+
+    @_guarded
+    async def download(request: Request, user_id: str) -> Response:
+        params = request.path_params
+        stored = await engine.attachment(params["session_id"], params["attachment_id"], user_id=user_id)
+        headers = {"Content-Disposition": _content_disposition("attachment", stored.name), "X-Content-Type-Options": "nosniff"}
+        return Response(stored.data, media_type=stored.mime, headers=headers)
+
+    @_guarded
+    async def preview(request: Request, user_id: str) -> Response:
+        params = request.path_params
+        stored = await engine.attachment(params["session_id"], params["attachment_id"], user_id=user_id)
+        data = stored.data
+        cut = stored.mime == "text/plain" and len(data) > PREVIEW_TEXT_BYTES
+        if cut:  # dropping a character the cut may have split
+            data = data[:PREVIEW_TEXT_BYTES].decode("utf-8", "ignore").encode()
+        headers = {"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff", "X-Preview-Truncated": str(cut).lower()}
+        return Response(data, media_type=stored.mime, headers=headers)
 
     @_guarded
     async def history(request: Request, user_id: str) -> Response:
@@ -145,10 +249,14 @@ def create_app(engine: Engine) -> Starlette:
 
     @_guarded
     async def send(request: Request, user_id: str) -> Response:
-        text = (await _json_body(request)).get("text")
-        if not isinstance(text, str) or not text.strip():
-            raise BadRequest("text must be a non-empty string")
-        return await _sse(engine.send(request.path_params["session_id"], text, user_id=user_id))
+        body = await _json_body(request, body_limit)
+        text = body.get("text", "")
+        if not isinstance(text, str):
+            raise BadRequest("text must be a string")
+        files = _files(body.get("attachments", []))
+        if not text.strip() and not files:
+            raise BadRequest("text or attachments are required")
+        return await _sse(engine.send(request.path_params["session_id"], text, user_id=user_id, attachments=files))
 
     @_guarded
     async def resume(request: Request, user_id: str) -> Response:
@@ -156,14 +264,14 @@ def create_app(engine: Engine) -> Starlette:
 
     @_guarded
     async def reply(request: Request, user_id: str) -> Response:
-        answer = (await _json_body(request)).get("answer")
+        answer = (await _json_body(request, SMALL_BODY)).get("answer")
         if not isinstance(answer, dict):
             raise BadRequest("answer must be a JSON object")
         return await _sse(engine.reply(request.path_params["session_id"], answer, user_id=user_id))
 
     @_guarded
     async def cancel_form(request: Request, user_id: str) -> Response:
-        message = (await _json_body(request, optional=True)).get("message")
+        message = (await _json_body(request, SMALL_BODY, optional=True)).get("message")
         if message is not None and not isinstance(message, str):
             raise BadRequest("message must be a string")
         return await _sse(engine.cancel(request.path_params["session_id"], message, user_id=user_id))
@@ -182,7 +290,7 @@ def create_app(engine: Engine) -> Starlette:
 
     @_guarded
     async def complete(request: Request, user_id: str) -> Response:
-        callback_url = (await _json_body(request)).get("callback_url")
+        callback_url = (await _json_body(request, SMALL_BODY)).get("callback_url")
         if not isinstance(callback_url, str) or not callback_url:
             raise BadRequest("callback_url must be a non-empty string")
         await engine.mcp_complete(user_id, request.path_params["name"], callback_url)
@@ -204,7 +312,13 @@ def create_app(engine: Engine) -> Starlette:
     return Starlette(
         routes=[
             Route("/health", health),
+            Route("/sessions", create_session, methods=["POST"]),
+            Route("/sessions", list_sessions, methods=["GET"]),
+            Route("/sessions/{session_id}", delete_session, methods=["DELETE"]),
+            Route("/sessions/{session_id}/interrupt", interrupt, methods=["POST"]),
             Route("/sessions/{session_id}/messages", history, methods=["GET"]),
+            Route("/sessions/{session_id}/attachments/{attachment_id}", download, methods=["GET"]),
+            Route("/sessions/{session_id}/attachments/{attachment_id}/preview", preview, methods=["GET"]),
             Route("/sessions/{session_id}/messages", send, methods=["POST"]),
             Route("/sessions/{session_id}/resume", resume, methods=["POST"]),
             Route("/sessions/{session_id}/form/reply", reply, methods=["POST"]),

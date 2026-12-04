@@ -320,3 +320,10 @@ async def test_a_response_that_is_dropped_closes_the_source_behind_it():
     await anext(aiter(response.body_iterator))
     await response.body_iterator.aclose()
     assert closed == [True]
+
+
+@pytest.mark.parametrize("path", ["/sessions/s1/form/reply", "/sessions/s1/form/cancel", "/mcp/demo/authorize/complete"])
+async def test_routes_that_take_small_bodies_refuse_large_ones(db, path):
+    async with serving(db, hello()) as (http, _):
+        response = await http.post(path, json={"answer": {"x": "y" * 70_000}, "message": "y" * 70_000, "callback_url": "y" * 70_000})
+        assert (response.status_code, response.json()) == (413, {"error": "the body is too large"})

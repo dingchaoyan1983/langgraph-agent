@@ -207,12 +207,12 @@ async def test_replying_without_a_pending_form_is_rejected(db):
 
 
 async def test_a_session_has_one_run_at_a_time(db):
-    async with Engine.open(db, FakeModel(respond=lambda m: ai("x"))) as engine:
-        first = engine.send("s1", "a", user_id=USER)
-        await first.__anext__()  # the Run is now in flight
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("x"), agent_delay=0.3)) as engine:
+        first = asyncio.create_task(drain(engine.send("s1", "a", user_id=USER)))
+        await asyncio.sleep(0.1)  # the Run is now in flight, waiting for the model
         with pytest.raises(SessionBusy):
             await drain(engine.send("s1", "b", user_id=USER))
-        await drain(first)
+        await first
         await drain(engine.send("s1", "c", user_id=USER))  # the lock is released once the Run ends
 
 

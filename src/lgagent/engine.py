@@ -1,8 +1,12 @@
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
@@ -10,11 +14,22 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
+from .attachments import (
+    Attachment,
+    AttachmentNotFound,
+    AttachmentStore,
+    InvalidAttachment,
+    StoredAttachment,
+    check,
+    clean_name,
+    reference,
+)
 from .catalog import Catalog, McpStatus
 from .forms import FormField, InvalidAnswer, validate_answer
 from .graph import build_graph
 from .mcp_credentials import CredentialStore
 from .mcp_pool import DEFAULT_REDIRECT_URI, McpPool
+from .sessions import SessionPage, SessionStore, make_title
 from .subagent import subagent_thread
 from .tools import TOOL_TIMEOUT
 
@@ -49,8 +64,16 @@ class InvalidSessionId(Exception):
     pass
 
 
+class SessionNotFound(Exception):
+    pass
+
+
+class RunInterrupted(Exception):
+    """A Run was stopped by Engine.interrupt; its subscribers get this as the end of their stream."""
+
+
 # Mistakes by the caller: they reach the subscriber, but are not worth a log record.
-_CALLER_ERRORS = (FormPending, NoPendingForm, NothingToResume, InvalidAnswer, WrongUser, InvalidUserId, InvalidSessionId)
+_CALLER_ERRORS = (FormPending, NoPendingForm, NothingToResume, InvalidAnswer, WrongUser, InvalidUserId, InvalidSessionId, InvalidAttachment)
 # A user id ends up in file paths, so it must not be able to climb out of its folder. A session id must not contain ":",
 # which joins it to a Subagent's id in that Subagent's thread: a thread has no owner, so another user could address it.
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -66,6 +89,7 @@ class _Run:
         self.finished = False
         self.error: Exception | None = None
         self.task: asyncio.Task | None = None
+        self.interrupted = False
         self._changed = asyncio.Condition()
 
     async def publish(self, item: tuple) -> None:
@@ -95,10 +119,25 @@ class _Run:
 
 
 class Engine:
-    def __init__(self, graph, saver, catalog: Catalog, max_steps: int, run_timeout: float):
+    def __init__(
+        self,
+        graph,
+        saver,
+        catalog: Catalog,
+        sessions: SessionStore,
+        attachments: AttachmentStore,
+        max_steps: int,
+        run_timeout: float,
+        max_attachments: int,
+        max_attachment_bytes: int,
+    ):
         self._graph = graph
         self._saver = saver
         self._catalog = catalog
+        self._sessions = sessions
+        self._attachments = attachments
+        self.max_attachments = max_attachments
+        self.max_attachment_bytes = max_attachment_bytes
         self._max_steps = max_steps
         self._run_timeout = run_timeout
         # shortcut: in-process registry, valid for a single process; use a shared lock if the engine is ever scaled out.
@@ -118,17 +157,47 @@ class Engine:
         run_timeout: float = 600.0,
         subagent_timeout: float = 120.0,
         tool_timeout: float = TOOL_TIMEOUT,
+        max_attachments: int = 5,
+        max_attachment_bytes: int = 5 * 1024 * 1024,
     ) -> AsyncIterator["Engine"]:
         async with AsyncSqliteSaver.from_conn_string(db_path) as saver:
             graph = build_graph(model, saver, max_steps=max_steps, subagent_timeout=subagent_timeout, tool_timeout=tool_timeout)
             credentials = CredentialStore(saver.conn, saver.lock)
             await credentials.setup()
+            sessions = SessionStore(saver.conn, saver.lock)
+            await sessions.setup()
+            attachments = AttachmentStore(saver.conn, saver.lock)
+            await attachments.setup()
             pool = McpPool(allow_private_urls=allow_private_urls, credentials=credentials, redirect_uri=oauth_redirect_uri)
-            engine = cls(graph, saver, Catalog(Path(root) if root else None, pool, credentials), max_steps, run_timeout)
+            catalog = Catalog(Path(root) if root else None, pool, credentials)
+            engine = cls(graph, saver, catalog, sessions, attachments, max_steps, run_timeout, max_attachments, max_attachment_bytes)
             try:
+                await engine._backfill()
                 yield engine
             finally:
                 await engine._shutdown()
+
+    async def _backfill(self) -> None:
+        """Register the Sessions that existed before the registry did, so they show up in the list; one that never had an owner stays out until somebody sends to it."""
+        await self._saver.setup()  # the checkpoint tables are made on first use
+        async with self._saver.lock:
+            cursor = await self._saver.conn.execute("SELECT DISTINCT thread_id FROM checkpoints WHERE checkpoint_ns = ''")
+            threads = [row[0] for row in await cursor.fetchall()]
+        known = await self._sessions.ids()
+        for thread in threads:
+            if thread in known or not _ID.fullmatch(thread):  # a Subagent's thread has a ":" in it
+                continue
+            try:
+                state = await self._graph.aget_state(self._config(thread))
+                owner = state.values.get("user_id")
+                if not owner or not _ID.fullmatch(owner):
+                    continue
+                first = next((m for m in state.values.get("messages", []) if isinstance(m, HumanMessage)), None)
+                # shortcut: the time of the last checkpoint stands for both creation and last activity of an old Session.
+                stamp = datetime.fromisoformat(state.created_at).timestamp() if state.created_at else time.time()
+                await self._sessions.add_known(thread, owner, make_title(first.text) if first else "", stamp)
+            except Exception:  # one Session that cannot be read must not keep the engine from opening
+                logger.warning("could not register session %s", thread, exc_info=True)
 
     async def _shutdown(self) -> None:
         runs = list(self._runs.values())
@@ -153,6 +222,8 @@ class Engine:
         self._require_valid_id(user_id)
         if not _ID.fullmatch(session_id):
             raise InvalidSessionId(session_id)
+        if await self._sessions.owner(session_id) not in (None, user_id):
+            raise WrongUser(session_id)
         # A starting Run has no checkpoint yet (its tools are still loading), so its owner is only known here.
         run = self._runs.get(session_id)
         if run and run.user_id != user_id:
@@ -192,6 +263,68 @@ class Engine:
     async def interrupted(self, session_id: str, *, user_id: str) -> bool:
         await self._check_user(session_id, user_id)
         return session_id not in self._runs and bool(await self._unanswered_calls(session_id))
+
+    async def create_session(self, *, user_id: str) -> str:
+        """A new, empty Session that belongs to the user, so nobody else can take its id."""
+        self._require_valid_id(user_id)
+        session_id = uuid.uuid4().hex
+        await self._sessions.claim(session_id, user_id)
+        return session_id
+
+    async def list_sessions(self, *, user_id: str, limit: int = 20, cursor: str | None = None) -> SessionPage:
+        """The user's Sessions, most recently used first; pass the previous page's `next_cursor` for the next one."""
+        self._require_valid_id(user_id)
+        page = await self._sessions.page(user_id, limit, cursor)
+        return SessionPage([replace(s, running=s.id in self._runs) for s in page.sessions], page.next_cursor)
+
+    async def interrupt(self, session_id: str, *, user_id: str) -> bool:
+        """Stop the Session's Run and wait until it is gone; False when none was running. What it leaves behind is what a killed process would: `resume` continues it, a new message abandons it."""
+        await self._check_user(session_id, user_id)
+        run = self._runs.get(session_id)
+        if run is None or run.task is None:
+            return False
+        run.interrupted = True
+        run.task.cancel()
+        await asyncio.wait([run.task])
+        if self._runs.get(session_id) is run:
+            # Cancelled before its first step, so `_drive` never ran to clean up after itself.
+            del self._runs[session_id]
+            await run.finish(RunInterrupted(session_id))
+        return True
+
+    async def delete_session(self, session_id: str, *, user_id: str) -> None:
+        """Remove the Session: its conversation, its Subagents' conversations and its place in the list. Refused while a Run is in flight."""
+        await self._check_user(session_id, user_id)
+        if session_id in self._runs:
+            raise SessionBusy(session_id)
+        # Taking the Session's slot keeps a message from starting a Run in the middle of the deletion.
+        slot = self._runs[session_id] = _Run(user_id)
+        try:
+            if await self._sessions.owner(session_id) is None:
+                raise SessionNotFound(session_id)
+            async with self._saver.lock:
+                # Compared as text, not with LIKE, because "_" in an id would be a wildcard.
+                found = await self._saver.conn.execute(
+                    "SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id = ? OR substr(thread_id, 1, ?) = ?",
+                    (session_id, len(session_id) + 1, f"{session_id}:"),
+                )
+                threads = [row[0] for row in await found.fetchall()]
+            for thread in threads:
+                await self._saver.adelete_thread(thread)
+            # Last, so that a deletion that broke off halfway can be run again.
+            await self._attachments.delete_session(session_id)
+            await self._sessions.delete(session_id)
+        finally:
+            self._runs.pop(session_id, None)
+            await slot.finish(None)
+
+    async def attachment(self, session_id: str, attachment_id: str, *, user_id: str) -> StoredAttachment:
+        """A file that came with one of the Session's messages."""
+        await self._check_user(session_id, user_id)
+        stored = await self._attachments.get(attachment_id)
+        if stored is None or stored.session_id != session_id:
+            raise AttachmentNotFound(attachment_id)
+        return stored
 
     async def mcp_status(self, user_id: str) -> list[McpStatus]:
         """The MCP servers the user can use and how each stands."""
@@ -238,14 +371,25 @@ class Engine:
             async for item in run.follow():
                 yield item
 
-    def send(self, session_id: str, text: str, *, user_id: str) -> AsyncIterator[tuple]:
+    def send(self, session_id: str, text: str, *, user_id: str, attachments: Sequence[Attachment] = ()) -> AsyncIterator[tuple]:
+        """Start a Run with a user message, which may bring files along. A file the engine will not take raises InvalidAttachment, before anything is stored."""
+        checked: list[tuple[str, str, bytes]] = []
+
+        def check_files() -> None:
+            if len(attachments) > self.max_attachments:
+                raise InvalidAttachment(f"at most {self.max_attachments} attachments per message")
+            checked.extend((*check(a.name, a.data, self.max_attachment_bytes), a.data) for a in attachments)
+
         async def build():
             if await self._pending_form(session_id):
                 raise FormPending(session_id)
             await self._abandon(session_id)
-            return {"messages": [HumanMessage(text)], "user_id": user_id}
+            refs = [reference(await self._attachments.add(session_id, name, mime, data), name, mime, len(data)) for name, mime, data in checked]
+            message = HumanMessage(text, additional_kwargs={"attachments": refs} if refs else {})
+            return {"messages": [message], "user_id": user_id}
 
-        return self._run(session_id, user_id, build)
+        title = make_title(text) or (make_title(clean_name(attachments[0].name)) if attachments else "")
+        return self._run(session_id, user_id, build, title=title, precheck=check_files)
 
     def resume(self, session_id: str, *, user_id: str) -> AsyncIterator[tuple]:
         async def build():
@@ -281,9 +425,22 @@ class Engine:
         return form
 
     # The Run lives in its own task, so a subscriber leaving never cancels it.
-    async def _run(self, session_id: str, user_id: str, build: Callable[[], Awaitable[object]]) -> AsyncIterator[tuple]:
+    async def _run(
+        self,
+        session_id: str,
+        user_id: str,
+        build: Callable[[], Awaitable[object]],
+        title: str | None = None,
+        precheck: Callable[[], None] | None = None,
+    ) -> AsyncIterator[tuple]:
         # Before the Run is registered: a stranger must neither hold the Session busy nor learn that it is.
         await self._check_user(session_id, user_id)
+        if precheck:  # before the claim, so that a refused first message does not start a Session
+            precheck()
+        # Only a message may start a Session; the claim also settles who wins when two users pick the same new id at once.
+        # A Session that is busy is registered already, and one being deleted must not be registered again.
+        if title is not None and session_id not in self._runs and await self._sessions.claim(session_id, user_id, title) != user_id:
+            raise WrongUser(session_id)
         if session_id in self._runs:
             raise SessionBusy(session_id)
         run = self._runs[session_id] = _Run(user_id)
@@ -298,6 +455,7 @@ class Engine:
                 graph_input = await build()
                 config = self._config(session_id)
                 toolset = config["configurable"]["toolset"] = await self._catalog.toolset(user_id)
+                config["configurable"]["attachments"] = self._attachments
                 for notice in toolset.notices:
                     await run.publish(("custom", notice))
                 # durability="sync" persists each step before the next starts, so a killed process leaves a clean checkpoint.
@@ -311,6 +469,10 @@ class Engine:
                     if mode == "messages" and chunk[1].get("langgraph_node") != "agent":
                         continue
                     await run.publish((mode, chunk))
+        except asyncio.CancelledError:
+            if not run.interrupted:  # the engine is closing
+                raise
+            error = RunInterrupted(session_id)
         except Exception as err:
             error = err
             if not isinstance(err, _CALLER_ERRORS):
@@ -318,4 +480,10 @@ class Engine:
                 logger.error("run failed: session=%s", session_id, exc_info=err)
         finally:
             self._runs.pop(session_id, None)
-            await run.finish(error)
+            try:
+                try:
+                    await self._sessions.touch(session_id)
+                except Exception:
+                    logger.warning("could not stamp session %s", session_id, exc_info=True)
+            finally:
+                await run.finish(error)  # whatever happens above, whoever follows this Run must hear that it ended

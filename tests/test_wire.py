@@ -3,7 +3,8 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Too
 from langgraph.types import Interrupt
 
 from fakes import calls
-from lgagent.wire import done, failed, message_json, to_events
+from lgagent.sessions import SessionInfo
+from lgagent.wire import done, failed, interrupted, message_json, session_json, to_events
 
 
 def agent_chunk(text):
@@ -72,3 +73,24 @@ def test_messages_become_plain_json():
         "content": "5",
         "status": "success",
     }
+
+
+def test_an_interrupted_run_has_its_own_ending():
+    assert interrupted() == {"type": "run.interrupted", "data": {}}
+
+
+def test_a_session_becomes_json_with_iso_times():
+    info = SessionInfo("s1", "a title", 1_700_000_000.0, 1_700_000_060.5, running=True)
+    assert session_json(info) == {
+        "id": "s1",
+        "title": "a title",
+        "created_at": "2023-11-14T22:13:20+00:00",
+        "updated_at": "2023-11-14T22:14:20.500000+00:00",
+        "running": True,
+    }
+
+
+def test_a_user_message_lists_its_attachments_but_not_their_bytes():
+    refs = [{"id": "a1", "name": "n.txt", "mime": "text/plain", "size": 3}]
+    assert message_json(HumanMessage("see", additional_kwargs={"attachments": refs})) == {"role": "user", "text": "see", "attachments": refs}
+    assert "attachments" not in message_json(HumanMessage("plain"))
