@@ -19,9 +19,14 @@ from .events import (
     task_event,
 )
 from .subagent import build_subagent, subagent_thread
-from .tools import TOOLS, TOOLS_BY_NAME, AskForm, Task
+from .tools import AskForm, Task, call_tool
 
 logger = logging.getLogger(__name__)
+
+
+class State(MessagesState):
+    user_id: str
+
 
 AGENT_PROMPT = (
     "You are a helpful assistant. Reply in the language the user writes in.\n"
@@ -43,10 +48,10 @@ def _tool_message(call: dict, content: str, *, error: bool = False) -> dict:
 
 
 def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_timeout: float):
-    bound = model.bind_tools([AskForm, Task, *TOOLS])
     subagent = build_subagent(model, checkpointer)
 
-    async def agent(state: MessagesState):
+    async def agent(state: MessagesState, config: RunnableConfig):
+        bound = model.bind_tools([AskForm, Task, *config["configurable"]["toolset"].tools])
         return {"messages": [await bound.ainvoke([SystemMessage(AGENT_PROMPT), *state["messages"]])]}
 
     def route(state: MessagesState):
@@ -55,15 +60,8 @@ def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_
             return END
         return [Send(NODE_OF_TOOL.get(c["name"], "tools"), {"call": c}) for c in calls]
 
-    async def tools(payload: dict):
-        call = payload["call"]
-        tool = TOOLS_BY_NAME.get(call["name"])
-        if tool is None:
-            return _tool_message(call, f"Unknown tool: {call['name']}", error=True)
-        try:
-            return _tool_message(call, str(await tool.ainvoke(call["args"])))
-        except Exception as err:
-            return _tool_message(call, f"Tool failed: {err}", error=True)
+    async def tools(payload: dict, config: RunnableConfig):
+        return {"messages": [await call_tool(config["configurable"]["toolset"], payload["call"])]}
 
     async def task(payload: dict, config: RunnableConfig):
         call = payload["call"]
@@ -80,7 +78,10 @@ def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_
             async with asyncio.timeout(subagent_timeout):
                 async for mode, chunk in subagent.astream(
                     {"messages": [HumanMessage(spec.prompt)]},
-                    {"configurable": {"thread_id": thread}, "recursion_limit": max_steps},
+                    {
+                        "configurable": {"thread_id": thread, "toolset": config["configurable"]["toolset"]},
+                        "recursion_limit": max_steps,
+                    },
                     stream_mode=["messages", "updates"],
                 ):
                     if mode == "messages":
@@ -115,7 +116,7 @@ def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_
             return _tool_message(call, f"User cancelled this question: {reply['cancelled']}", error=True)
         return _tool_message(call, json.dumps(reply["answer"], ensure_ascii=False))
 
-    graph = StateGraph(MessagesState)
+    graph = StateGraph(State)
     graph.add_node("agent", agent)
     graph.add_node("tools", tools)
     graph.add_node("task", task)

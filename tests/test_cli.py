@@ -1,7 +1,7 @@
 import pytest
 from langgraph.errors import GraphRecursionError
 
-from lgagent.cli import describe, parse_value, show
+from lgagent.cli import describe, parse_args, parse_value, show
 from lgagent.forms import FormField
 
 
@@ -47,3 +47,11 @@ async def test_show_reports_a_run_that_hit_a_limit_instead_of_crashing(error, ca
 
     await show(stream(), watch=False)
     assert f"! run stopped: {type(error).__name__}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [([], ("default", "default")), (["s1"], ("s1", "default")), (["s1", "--user", "bob"], ("s1", "bob"))],
+)
+def test_parses_the_session_and_the_user(argv, expected):
+    assert parse_args(argv) == expected

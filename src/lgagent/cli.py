@@ -1,16 +1,19 @@
+import argparse
 import asyncio
 import logging
+import os
 import sys
 
 from langgraph.errors import GraphRecursionError
 
 from . import events
-from .engine import Engine, NothingToResume
+from .engine import Engine, InvalidUserId, NothingToResume, WrongUser
 from .events import TASK_LIFECYCLE
 from .forms import FormField, InvalidAnswer
 from .models import make_model
 
 DB_PATH = "sessions.db"
+ROOT = os.environ.get("LG_ROOT", "agent-data")
 
 
 def parse_value(field: FormField, raw: str):
@@ -81,21 +84,25 @@ async def show(stream, watch: bool) -> None:
     print()
 
 
-async def trace(engine: Engine, session_id: str, subagent_id: str) -> None:
-    messages = await engine.subagent_messages(session_id, subagent_id)
+async def trace(engine: Engine, session_id: str, user_id: str, subagent_id: str) -> None:
+    messages = await engine.subagent_messages(session_id, subagent_id, user_id=user_id)
     if not messages:
         print(f"! no subagent {subagent_id!r} in this session")
     for message in messages:
         print(f"{type(message).__name__}: {message.text or message.tool_calls}")
 
 
-async def main(session_id: str) -> None:
+async def main(session_id: str, user_id: str) -> None:
     watch = False
-    async with Engine.open(DB_PATH, make_model()) as engine:
-        if await engine.interrupted(session_id):
-            print("! The last run was interrupted. /resume continues it; sending a message abandons it.")
+    async with Engine.open(DB_PATH, make_model(), root=ROOT) as engine:
+        try:
+            if await engine.interrupted(session_id, user_id=user_id):
+                print("! The last run was interrupted. /resume continues it; sending a message abandons it.")
+        except (WrongUser, InvalidUserId) as err:
+            print(f"! {type(err).__name__}: {err}")
+            return
         while True:
-            form = await engine.pending_form(session_id)
+            form = await engine.pending_form(session_id, user_id=user_id)
             if form is None:
                 text = await ask("> ")
                 command, _, arg = text.strip().partition(" ")
@@ -105,25 +112,33 @@ async def main(session_id: str) -> None:
                     watch = not watch
                     print(f"watch {'on' if watch else 'off'}")
                 elif command == "/trace":
-                    await trace(engine, session_id, arg.strip())
+                    await trace(engine, session_id, user_id, arg.strip())
                 elif command == "/resume":
                     try:
-                        await show(engine.resume(session_id), watch)
+                        await show(engine.resume(session_id, user_id=user_id), watch)
                     except NothingToResume:
                         print("! nothing to resume")
                 else:
-                    await show(engine.send(session_id, text), watch)
+                    await show(engine.send(session_id, text, user_id=user_id), watch)
                 continue
             answer = await prompt_form([FormField.model_validate(f) for f in form["fields"]])
             if answer is None:
-                await show(engine.cancel(session_id), watch)
+                await show(engine.cancel(session_id, user_id=user_id), watch)
                 continue
             try:
-                await show(engine.reply(session_id, answer), watch)
+                await show(engine.reply(session_id, answer, user_id=user_id), watch)
             except InvalidAnswer as err:
                 print(f"! {err}")
 
 
+def parse_args(argv: list[str]) -> tuple[str, str]:
+    parser = argparse.ArgumentParser(prog="lgagent")
+    parser.add_argument("session", nargs="?", default="default")
+    parser.add_argument("--user", default="default")
+    args = parser.parse_args(argv)
+    return args.session, args.user
+
+
 def run() -> None:
     logging.basicConfig(level=logging.WARNING)
-    asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "default"))
+    asyncio.run(main(*parse_args(sys.argv[1:])))

@@ -1,0 +1,123 @@
+import asyncio
+import hashlib
+import ipaddress
+import json
+import logging
+import re
+import socket
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
+
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+
+@dataclass(frozen=True)
+class McpServer:
+    name: str
+    connection: dict
+    personal: bool
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(json.dumps(self.connection, sort_keys=True).encode()).hexdigest()
+
+
+def _read(path: Path | None) -> dict:
+    if path is None or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("top level must be an object")
+    except (OSError, ValueError) as err:
+        logger.warning("mcp config %s ignored: %s", path.name, err)
+        return {}
+    return data
+
+
+def _strings(value) -> bool:
+    return isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+
+
+def _connection(entry, personal: bool) -> dict:
+    """The langchain-mcp-adapters connection for a config entry. Messages are fixed text: an entry may hold credentials."""
+    if not isinstance(entry, dict):
+        raise ValueError("entry must be an object")
+    transport = entry.get("transport")
+    if transport == "streamable_http":
+        url = entry.get("url")
+        try:
+            parts = urlsplit(url) if isinstance(url, str) else None
+        except ValueError:  # the library's message would echo the URL
+            parts = None
+        if not parts or parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("url must be an http(s) URL")
+        connection = {"transport": transport, "url": url}
+        if "headers" in entry:
+            if not _strings(entry["headers"]):
+                raise ValueError("headers must map strings to strings")
+            connection["headers"] = entry["headers"]
+        return connection
+    if transport == "stdio":
+        if personal:
+            raise ValueError("stdio is only allowed in the global config")
+        command, args = entry.get("command"), entry.get("args", [])
+        if not isinstance(command, str) or not command:
+            raise ValueError("command must be a string")
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            raise ValueError("args must be a list of strings")
+        connection = {"transport": transport, "command": command, "args": args}
+        if "env" in entry:
+            if not _strings(entry["env"]):
+                raise ValueError("env must map strings to strings")
+            connection["env"] = entry["env"]
+        return connection
+    raise ValueError("transport must be streamable_http or stdio")
+
+
+def _add(servers: dict[str, McpServer], name: str, entry, personal: bool) -> None:
+    try:
+        if not NAME.fullmatch(name):
+            raise ValueError("name must match [a-z0-9][a-z0-9_-]*")
+        if isinstance(entry, dict) and entry.get("disabled") is True:
+            return
+        servers[name] = McpServer(name, _connection(entry, personal), personal)
+    except ValueError as err:
+        logger.warning("mcp server %s skipped: %s", name, err)
+
+
+def load_servers(global_path: Path, personal_path: Path | None) -> list[McpServer]:
+    """The servers one user may use: the global ones, with the user's own overriding or, with `disabled`, switching them off."""
+    servers: dict[str, McpServer] = {}
+    for name, entry in _read(global_path).items():
+        _add(servers, name, entry, personal=False)
+    for name, entry in _read(personal_path).items():
+        if isinstance(entry, dict) and entry.get("disabled") is True:
+            servers.pop(name, None)
+        else:
+            _add(servers, name, entry, personal=True)
+    return list(servers.values())
+
+
+class RejectedUrl(Exception):
+    """A personal server URL that may not be called. Its text is ours, so it is safe to log."""
+
+
+async def check_url(url: str, *, allow_private: bool) -> None:
+    """Refuse a personal server whose URL is not https or resolves to a non-public address (the engine would call it from inside the network)."""
+    if allow_private:
+        return
+    try:
+        parts = urlsplit(url)
+        port = parts.port or 443
+    except ValueError:  # the library's message would echo the URL
+        raise RejectedUrl("personal MCP server URL is not valid") from None
+    if parts.scheme != "https" or not parts.hostname:
+        raise RejectedUrl("personal MCP servers must use https")
+    # shortcut: the address is checked here, not at connect time, so DNS rebinding and redirects are not covered; pin the resolved IP if that matters.
+    infos = await asyncio.get_running_loop().getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    if any(not ipaddress.ip_address(info[4][0].split("%")[0]).is_global for info in infos):
+        raise RejectedUrl("personal MCP servers must have a public address")

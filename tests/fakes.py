@@ -4,6 +4,7 @@ from collections.abc import Callable
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from lgagent.subagent import SUBAGENT_PROMPT
 
@@ -28,12 +29,14 @@ class FakeModel(BaseChatModel):
     seen: list[list[BaseMessage]] = []
     subagent_delay: float = 0
     agent_delay: float = 0
+    bound: list[list[str]] = []
 
     @property
     def _llm_type(self) -> str:
         return "fake"
 
     def bind_tools(self, tools, **kwargs):
+        self.bound.append([convert_to_openai_tool(t)["function"]["name"] for t in tools])
         return self
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):

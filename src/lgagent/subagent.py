@@ -1,9 +1,12 @@
+import asyncio
+
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import START, MessagesState, StateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt import tools_condition
 
-from .tools import TOOLS
+from .tools import call_tool
 
 SUBAGENT_PROMPT = (
     "You are a subagent. Complete the task you are given using your tools if needed. "
@@ -16,14 +19,18 @@ def subagent_thread(session_id: str, subagent_id: str) -> str:
 
 
 def build_subagent(model: BaseChatModel, checkpointer):
-    bound = model.bind_tools(TOOLS)
-
-    async def subagent(state: MessagesState):
+    async def subagent(state: MessagesState, config: RunnableConfig):
+        bound = model.bind_tools(config["configurable"]["toolset"].tools)
         return {"messages": [await bound.ainvoke([SystemMessage(SUBAGENT_PROMPT), *state["messages"]])]}
+
+    async def tools(state: MessagesState, config: RunnableConfig):
+        toolset = config["configurable"]["toolset"]
+        results = await asyncio.gather(*(call_tool(toolset, c) for c in state["messages"][-1].tool_calls))
+        return {"messages": list(results)}
 
     graph = StateGraph(MessagesState)
     graph.add_node("subagent", subagent)
-    graph.add_node("tools", ToolNode(TOOLS))
+    graph.add_node("tools", tools)
     graph.add_edge(START, "subagent")
     graph.add_conditional_edges("subagent", tools_condition)
     graph.add_edge("tools", "subagent")
