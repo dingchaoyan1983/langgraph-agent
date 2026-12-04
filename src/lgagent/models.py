@@ -12,4 +12,6 @@ def make_model() -> ChatOpenAI:
         base_url=os.environ.get("LG_BASE_URL", "https://www.dmxapi.cn/v1"),
         api_key=api_key,
         streaming=True,
+        timeout=float(os.environ.get("LG_MODEL_TIMEOUT", "60")),
+        max_retries=2,
     )

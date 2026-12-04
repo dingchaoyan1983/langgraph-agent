@@ -1,12 +1,16 @@
 import asyncio
+import logging
 import sys
 
+from langgraph.errors import GraphRecursionError
+
+from . import events
 from .engine import Engine, NothingToResume
+from .events import TASK_LIFECYCLE
 from .forms import FormField, InvalidAnswer
 from .models import make_model
 
 DB_PATH = "sessions.db"
-TASK_LIFECYCLE = {"task.started", "task.finished", "task.failed"}
 
 
 def parse_value(field: FormField, raw: str):
@@ -25,9 +29,9 @@ def parse_value(field: FormField, raw: str):
 
 def describe(chunk: dict) -> str:
     match chunk["event"]:
-        case "task.tool_call":
+        case events.TASK_TOOL_CALL:
             detail = f"{chunk['name']} {chunk['args']}"
-        case "task.tool_result":
+        case events.TASK_TOOL_RESULT:
             detail = f"{chunk['name']}: {chunk['content']}"
         case _:
             detail = chunk.get("description") or chunk.get("text") or ""
@@ -69,8 +73,11 @@ def render(mode: str, chunk, watch: bool = False) -> None:
 
 
 async def show(stream, watch: bool) -> None:
-    async for mode, chunk in stream:
-        render(mode, chunk, watch)
+    try:
+        async for mode, chunk in stream:
+            render(mode, chunk, watch)
+    except (TimeoutError, GraphRecursionError) as err:
+        print(f"\n! run stopped: {type(err).__name__}")
     print()
 
 
@@ -118,4 +125,5 @@ async def main(session_id: str) -> None:
 
 
 def run() -> None:
+    logging.basicConfig(level=logging.WARNING)
     asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "default"))

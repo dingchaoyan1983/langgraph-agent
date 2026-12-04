@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -7,9 +8,11 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
-from .forms import FormField, validate_answer
+from .forms import FormField, InvalidAnswer, validate_answer
 from .graph import build_graph
 from .subagent import subagent_thread
+
+logger = logging.getLogger(__name__)
 
 
 class SessionBusy(Exception):
@@ -26,6 +29,10 @@ class NoPendingForm(Exception):
 
 class NothingToResume(Exception):
     pass
+
+
+# Mistakes by the caller: they reach the subscriber, but are not worth a log record.
+_CALLER_ERRORS = (FormPending, NoPendingForm, NothingToResume, InvalidAnswer)
 
 
 class _Run:
@@ -66,17 +73,28 @@ class _Run:
 
 
 class Engine:
-    def __init__(self, graph, saver):
+    def __init__(self, graph, saver, max_steps: int, run_timeout: float):
         self._graph = graph
         self._saver = saver
+        self._max_steps = max_steps
+        self._run_timeout = run_timeout
         # shortcut: in-process registry, valid for a single process; use a shared lock if the engine is ever scaled out.
         self._runs: dict[str, _Run] = {}
 
     @classmethod
     @asynccontextmanager
-    async def open(cls, db_path: str, model: BaseChatModel) -> AsyncIterator["Engine"]:
+    async def open(
+        cls,
+        db_path: str,
+        model: BaseChatModel,
+        *,
+        max_steps: int = 50,
+        run_timeout: float = 600.0,
+        subagent_timeout: float = 120.0,
+    ) -> AsyncIterator["Engine"]:
         async with AsyncSqliteSaver.from_conn_string(db_path) as saver:
-            engine = cls(build_graph(model, saver), saver)
+            graph = build_graph(model, saver, max_steps=max_steps, subagent_timeout=subagent_timeout)
+            engine = cls(graph, saver, max_steps, run_timeout)
             try:
                 yield engine
             finally:
@@ -92,9 +110,8 @@ class Engine:
         for run in runs:
             await run.finish(None)
 
-    @staticmethod
-    def _config(session_id: str) -> dict:
-        return {"configurable": {"thread_id": session_id}}
+    def _config(self, session_id: str) -> dict:
+        return {"configurable": {"thread_id": session_id}, "recursion_limit": self._max_steps}
 
     async def pending_form(self, session_id: str) -> dict | None:
         state = await self._graph.aget_state(self._config(session_id))
@@ -123,7 +140,7 @@ class Engine:
         if calls:
             notes = [
                 ToolMessage(
-                    "Interrupted: the process stopped before this finished.",
+                    "Interrupted before it finished; the result is unknown.",
                     tool_call_id=c["id"],
                     name=c["name"],
                     status="error",
@@ -193,20 +210,24 @@ class Engine:
     async def _drive(self, session_id: str, run: _Run, build: Callable[[], Awaitable[object]]) -> None:
         error = None
         try:
-            graph_input = await build()
-            # durability="sync" persists each step before the next starts, so a killed process leaves a clean checkpoint.
-            async for mode, chunk in self._graph.astream(
-                graph_input,
-                self._config(session_id),
-                stream_mode=["messages", "updates", "custom"],
-                durability="sync",
-            ):
-                # `messages` is the Agent's reply only; Subagent progress arrives as `custom` events and tool results via `updates`.
-                if mode == "messages" and chunk[1].get("langgraph_node") != "agent":
-                    continue
-                await run.publish((mode, chunk))
+            async with asyncio.timeout(self._run_timeout):
+                graph_input = await build()
+                # durability="sync" persists each step before the next starts, so a killed process leaves a clean checkpoint.
+                async for mode, chunk in self._graph.astream(
+                    graph_input,
+                    self._config(session_id),
+                    stream_mode=["messages", "updates", "custom"],
+                    durability="sync",
+                ):
+                    # `messages` is the Agent's reply only; Subagent progress arrives as `custom` events and tool results via `updates`.
+                    if mode == "messages" and chunk[1].get("langgraph_node") != "agent":
+                        continue
+                    await run.publish((mode, chunk))
         except Exception as err:
             error = err
+            if not isinstance(err, _CALLER_ERRORS):
+                # The error also reaches subscribers, but a Run nobody follows would otherwise fail silently.
+                logger.error("run failed: session=%s", session_id, exc_info=err)
         finally:
             self._runs.pop(session_id, None)
             await run.finish(error)

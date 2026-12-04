@@ -1,6 +1,7 @@
 import pytest
+from langgraph.errors import GraphRecursionError
 
-from lgagent.cli import describe, parse_value
+from lgagent.cli import describe, parse_value, show
 from lgagent.forms import FormField
 
 
@@ -36,3 +37,13 @@ def test_rejects_an_unreadable_integer():
 )
 def test_describes_subagent_events_with_their_id(chunk, expected):
     assert describe(chunk) == expected
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), GraphRecursionError("limit")])
+async def test_show_reports_a_run_that_hit_a_limit_instead_of_crashing(error, capsys):
+    async def stream():
+        raise error
+        yield
+
+    await show(stream(), watch=False)
+    assert f"! run stopped: {type(error).__name__}" in capsys.readouterr().out

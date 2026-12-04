@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 from langchain_core.messages import HumanMessage, ToolMessage
+from langgraph.errors import GraphRecursionError
 
 from fakes import FakeModel, ai, calls, is_subagent
 from lgagent.engine import Engine, FormPending, NoPendingForm, NothingToResume, SessionBusy
@@ -265,7 +266,7 @@ async def test_sending_after_a_kill_abandons_the_interrupted_calls(db):
     async with Engine.open(db, FakeModel(respond=lambda m: ai("hi"))) as engine:
         await drain(engine.send("s1", "hello"))
         results = [m for m in await engine.messages("s1") if isinstance(m, ToolMessage)]
-        assert [(m.status, m.content.split(":")[0]) for m in results] == [("error", "Interrupted")] * 2
+        assert [(m.status, m.content.startswith("Interrupted")) for m in results] == [("error", True)] * 2
         assert last_text(await engine.messages("s1")) == "hi"
         assert not await engine.interrupted("s1")
 
@@ -281,3 +282,84 @@ async def test_closing_the_engine_ends_every_subscriber(db):
         follower = asyncio.create_task(drain(engine.send("s1", "go")))
         await asyncio.sleep(0)  # the Run's task is created but has not taken its first step when the Engine closes
     await asyncio.wait_for(follower, timeout=2)
+
+
+async def test_a_runaway_tool_loop_stops_at_the_step_limit(db):
+    count = 0
+
+    def respond(messages):
+        nonlocal count
+        count += 1
+        return calls((f"c{count}", "add", {"a": 1, "b": 1}))
+
+    async with Engine.open(db, FakeModel(respond=respond), max_steps=10) as engine:
+        with pytest.raises(GraphRecursionError):
+            await drain(engine.send("s1", "go"))
+    assert count <= 10
+
+
+async def test_a_runaway_subagent_stops_at_the_step_limit_and_the_run_continues(db):
+    def respond(messages):
+        if is_subagent(messages):
+            return calls((f"w{len(messages)}", "add", {"a": 1, "b": 1}))
+        if isinstance(messages[-1], ToolMessage):
+            return ai(f"{messages[-1].status}:{messages[-1].content[:15]}")
+        return calls(("t1", "Task", {"description": "x", "prompt": "p"}))
+
+    async with Engine.open(db, FakeModel(respond=respond), max_steps=10) as engine:
+        await drain(engine.send("s1", "go"))
+        assert last_text(await engine.messages("s1")) == "error:Subagent failed"
+
+
+async def test_a_slow_subagent_times_out_into_an_error_tool_result(db):
+    def respond(messages):
+        if is_subagent(messages):
+            return ai("late")
+        if isinstance(messages[-1], ToolMessage):
+            return ai(f"{messages[-1].status}:{messages[-1].content}")
+        return calls(("t1", "Task", {"description": "x", "prompt": "p"}))
+
+    model = FakeModel(respond=respond, subagent_delay=5)
+    async with Engine.open(db, model, subagent_timeout=0.2) as engine:
+        await drain(engine.send("s1", "go"))
+        assert last_text(await engine.messages("s1")) == "error:Subagent failed: TimeoutError"
+
+
+async def test_a_stuck_run_times_out_and_releases_the_session(db):
+    model = FakeModel(respond=lambda m: ai("x"), agent_delay=5)
+    async with Engine.open(db, model, run_timeout=0.2) as engine:
+        with pytest.raises(TimeoutError):
+            await drain(engine.send("s1", "go"))
+        with pytest.raises(TimeoutError):  # the session is free again: this fails by timing out, not with SessionBusy
+            await drain(engine.send("s1", "again"))
+
+
+async def test_a_failed_run_is_logged(db, caplog):
+    def respond(messages):
+        raise RuntimeError("model down")
+
+    async with Engine.open(db, FakeModel(respond=respond)) as engine:
+        with pytest.raises(RuntimeError):
+            await drain(engine.send("s1", "go"))
+    assert any("run failed" in r.getMessage() and r.exc_info for r in caplog.records)
+
+
+async def test_a_failed_subagent_is_logged(db, caplog):
+    def respond(messages):
+        if is_subagent(messages):
+            raise RuntimeError("boom")
+        if isinstance(messages[-1], ToolMessage):
+            return ai("handled")
+        return calls(("t1", "Task", {"description": "x", "prompt": "p"}))
+
+    async with Engine.open(db, FakeModel(respond=respond)) as engine:
+        await drain(engine.send("s1", "go"))
+    assert any("subagent t1 failed" in r.getMessage() and r.exc_info for r in caplog.records)
+
+
+async def test_a_callers_mistake_is_not_logged_as_a_failed_run(db, caplog):
+    async with Engine.open(db, form_model([])) as engine:
+        await drain(engine.send("s1", "go"))
+        with pytest.raises(InvalidAnswer):
+            await drain(engine.reply("s1", {"city": 5}))
+    assert not any("run failed" in r.getMessage() for r in caplog.records)

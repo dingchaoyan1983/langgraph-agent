@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
@@ -7,8 +9,19 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.types import Send, interrupt
 
+from .events import (
+    TASK_DELTA,
+    TASK_FAILED,
+    TASK_FINISHED,
+    TASK_STARTED,
+    TASK_TOOL_CALL,
+    TASK_TOOL_RESULT,
+    task_event,
+)
 from .subagent import build_subagent, subagent_thread
 from .tools import TOOLS, TOOLS_BY_NAME, AskForm, Task
+
+logger = logging.getLogger(__name__)
 
 AGENT_PROMPT = (
     "You are a helpful assistant. Reply in the language the user writes in.\n"
@@ -29,7 +42,7 @@ def _tool_message(call: dict, content: str, *, error: bool = False) -> dict:
     }
 
 
-def build_graph(model: BaseChatModel, checkpointer):
+def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_timeout: float):
     bound = model.bind_tools([AskForm, Task, *TOOLS])
     subagent = build_subagent(model, checkpointer)
 
@@ -59,33 +72,35 @@ def build_graph(model: BaseChatModel, checkpointer):
             spec = Task.model_validate(call["args"])
         except ValueError as err:
             return _tool_message(call, f"Invalid task: {err}", error=True)
-        write({"event": "task.started", "id": call["id"], "description": spec.description})
+        write(task_event(TASK_STARTED, call["id"], description=spec.description))
         # shortcut: a task node re-run after a crash appends to the same transcript; check the thread state first if that ever matters.
         thread = subagent_thread(config["configurable"]["thread_id"], call["id"])
         result = None
         try:
-            async for mode, chunk in subagent.astream(
-                {"messages": [HumanMessage(spec.prompt)]},
-                {"configurable": {"thread_id": thread}},
-                stream_mode=["messages", "updates"],
-            ):
-                if mode == "messages":
-                    message, meta = chunk
-                    if meta.get("langgraph_node") == "subagent" and message.text:
-                        write({"event": "task.delta", "id": call["id"], "text": message.text})
-                elif "subagent" in chunk:
-                    result = chunk["subagent"]["messages"][-1]
-                    for tool_call in result.tool_calls:
-                        write({"event": "task.tool_call", "id": call["id"], "name": tool_call["name"], "args": tool_call["args"]})
-                elif "tools" in chunk:
-                    for message in chunk["tools"]["messages"]:
-                        write({"event": "task.tool_result", "id": call["id"], "name": message.name, "content": message.content})
+            async with asyncio.timeout(subagent_timeout):
+                async for mode, chunk in subagent.astream(
+                    {"messages": [HumanMessage(spec.prompt)]},
+                    {"configurable": {"thread_id": thread}, "recursion_limit": max_steps},
+                    stream_mode=["messages", "updates"],
+                ):
+                    if mode == "messages":
+                        message, meta = chunk
+                        if meta.get("langgraph_node") == "subagent" and message.text:
+                            write(task_event(TASK_DELTA, call["id"], text=message.text))
+                    elif "subagent" in chunk:
+                        result = chunk["subagent"]["messages"][-1]
+                        for tool_call in result.tool_calls:
+                            write(task_event(TASK_TOOL_CALL, call["id"], name=tool_call["name"], args=tool_call["args"]))
+                    elif "tools" in chunk:
+                        for message in chunk["tools"]["messages"]:
+                            write(task_event(TASK_TOOL_RESULT, call["id"], name=message.name, content=message.content))
             if result is None:
                 raise RuntimeError("Subagent produced no answer")
         except Exception as err:
-            write({"event": "task.failed", "id": call["id"]})
-            return _tool_message(call, f"Subagent failed: {err}", error=True)
-        write({"event": "task.finished", "id": call["id"]})
+            logger.warning("subagent %s failed", call["id"], exc_info=err)
+            write(task_event(TASK_FAILED, call["id"]))
+            return _tool_message(call, f"Subagent failed: {str(err) or type(err).__name__}", error=True)
+        write(task_event(TASK_FINISHED, call["id"]))
         return _tool_message(call, result.text)
 
     def ask_form(payload: dict):
