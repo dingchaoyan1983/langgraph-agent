@@ -1,6 +1,6 @@
-# langgraph-poc
+# langgraph-agent
 
-用 Python LangGraph 重做 bv-agent 的 Agent 引擎：回复消息、向用户提问（Form）、并行启动 Subagent 并收齐结果。术语见 `CONTEXT.md`。
+用 Python LangGraph 构建的server端 Agent 引擎，然后通过server端agent，通过自己的mcp对自己的资源做各种操作，和集成公司内部的知识库，回复消息、向用户提问（Form）、并行启动 Subagent 并收齐结果。术语见 `CONTEXT.md`。
 
 ```powershell
 uv sync
