@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, fromHistory, markForm, pendingForm, type AssistantTurn, type Turn } from "./transcript.ts";
+import { applyEvent, fromHistory, leftUnanswered, markForm, pendingForm, type AssistantTurn, type Turn } from "./transcript.ts";
 import type { History, HistoryMessage, WireEvent } from "./types.ts";
 
 const ev = (type: string, data: Record<string, unknown> = {}): WireEvent => ({ type, data });
@@ -67,6 +67,28 @@ describe("fromHistory", () => {
     const turns = fromHistory(history([{ role: "user", text: "go" }, { role: "assistant", text: "", tool_calls: [{ id: "t1", name: "Task", args: {}, kind: "subagent" }] }], { interrupted: true }));
     const block = (turns[1] as AssistantTurn).blocks[0];
     expect(block.type === "tool" && block.call.status).toBe("stopped");
+  });
+});
+
+describe("leftUnanswered", () => {
+  const call = (id: string) => ev("tool.call", { id, name: "slow", args: {}, kind: "builtin" });
+
+  it("is true for a run that stopped or failed with a call that has no result", () => {
+    expect(leftUnanswered(run([call("t1"), ev("run.interrupted")]))).toBe(true);
+    expect(leftUnanswered(run([call("t1"), ev("run.error", { error: "TimeoutError" })]))).toBe(true);
+  });
+
+  it("is false when every call has its result, when nothing was called, and for a run that ended cleanly", () => {
+    const answered = [call("t1"), ev("tool.result", { id: "t1", name: "slow", content: "x", status: "success", kind: "builtin" })];
+    expect(leftUnanswered(run([...answered, ev("run.interrupted")]))).toBe(false);
+    expect(leftUnanswered(run([ev("text.delta", { text: "so" }), ev("run.interrupted")]))).toBe(false);
+    expect(leftUnanswered(run([call("t1"), ev("run.done")]))).toBe(false);
+    expect(leftUnanswered([])).toBe(false);
+  });
+
+  it("is false while a question waits for the user, which is not a run left half way", () => {
+    const asking = [ev("tool.call", { id: "f1", name: "AskForm", args: {}, kind: "form" }), ev("form.requested", { form_id: "f1", fields: FIELDS }), ev("run.done")];
+    expect(leftUnanswered(run(asking))).toBe(false);
   });
 });
 

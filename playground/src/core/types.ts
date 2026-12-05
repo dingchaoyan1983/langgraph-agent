@@ -3,7 +3,8 @@
 export type ToolKindName = "builtin" | "skill" | "mcp" | "subagent" | "form" | "unknown";
 export type KindInfo = { kind: ToolKindName; server?: string };
 
-export type AttachmentRef = { id: string; name: string; mime: string; size: number };
+/** `data` (base64) is only on a file sent from this page, which the engine has not yet given an id: its own bytes stand in for it. */
+export type AttachmentRef = { id: string; name: string; mime: string; size: number; data?: string };
 
 export type FormOption = { value: string };
 export type FormField = {

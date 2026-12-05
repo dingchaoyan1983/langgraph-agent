@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../useChat.ts";
-import { formatSize } from "../core/attachments.ts";
+import { formatSize, localAttachment } from "../core/attachments.ts";
 import type { AttachmentRef } from "../core/types.ts";
 
 type Body = { kind: "image"; src: string } | { kind: "text"; text: string; truncated: boolean } | { kind: "error"; message: string };
@@ -11,8 +11,8 @@ export function AttachmentChips({ sessionId, files }: { sessionId: string; files
   return (
     <div className="chips">
       {files.map((f, i) =>
-        f.id ? (
-          <button key={f.id} type="button" className="chip" onClick={() => setOpen(f)}>
+        f.id || f.data ? (
+          <button key={f.id || i} type="button" className="chip" onClick={() => setOpen(f)}>
             📎 {f.name} <small>{formatSize(f.size)}</small>
           </button>
         ) : (
@@ -26,14 +26,16 @@ export function AttachmentChips({ sessionId, files }: { sessionId: string; files
   );
 }
 
+const fetchFile = (sessionId: string, file: AttachmentRef, preview: boolean) =>
+  file.data ? Promise.resolve(localAttachment(file, preview)) : api.attachment(sessionId, file.id, { preview });
+
 function Preview({ sessionId, file, onClose }: { sessionId: string; file: AttachmentRef; onClose: () => void }) {
   const [body, setBody] = useState<Body | null>(null);
 
   useEffect(() => {
     let url: string | undefined;
     let gone = false;
-    api
-      .attachment(sessionId, file.id, { preview: true })
+    fetchFile(sessionId, file, true)
       .then(async (got) => {
         if (gone) return;
         if (got.contentType.startsWith("image/")) setBody({ kind: "image", src: (url = URL.createObjectURL(got.blob)) });
@@ -44,10 +46,10 @@ function Preview({ sessionId, file, onClose }: { sessionId: string; file: Attach
       gone = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [sessionId, file.id]);
+  }, [sessionId, file]);
 
   const download = async () => {
-    const got = await api.attachment(sessionId, file.id);
+    const got = await fetchFile(sessionId, file, false);
     const url = URL.createObjectURL(got.blob);
     const link = Object.assign(document.createElement("a"), { href: url, download: file.name });
     link.click();

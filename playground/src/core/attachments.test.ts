@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ACCEPT, LIMITS, checkFile, formatSize, readFile } from "./attachments.ts";
+import { ACCEPT, LIMITS, checkFile, formatSize, localAttachment, mimeOf, readFile } from "./attachments.ts";
 
 describe("checkFile", () => {
   it("accepts the images and text files the engine takes", () => {
@@ -34,6 +34,26 @@ describe("readFile", () => {
     const bytes = Uint8Array.from({ length: 100_000 }, (_, i) => i % 256);
     const { data } = await readFile(new File([bytes], "a.png"));
     expect(Uint8Array.from(Buffer.from(data, "base64"))).toEqual(bytes);
+  });
+});
+
+describe("a file sent from this page", () => {
+  const sent = (name: string, text: string) => ({ id: "", name, mime: mimeOf(name), size: text.length, data: Buffer.from(text).toString("base64") });
+
+  it("is told apart as an image or text by its extension", () => {
+    expect([mimeOf("a.PNG"), mimeOf("a.jpg"), mimeOf("a.jpeg"), mimeOf("a.webp"), mimeOf("a.gif"), mimeOf("n.md"), mimeOf("noextension")]).toEqual(["image/png", "image/jpeg", "image/jpeg", "image/webp", "image/gif", "text/plain", "text/plain"]);
+  });
+
+  it("is shown from its own bytes", async () => {
+    const got = localAttachment(sent("n.txt", "hello"));
+    expect([got.contentType, got.truncated, await got.blob.text()]).toEqual(["text/plain", false, "hello"]);
+  });
+
+  it("is cut to 100 KB in a preview of text, but not when it is downloaded, and never when it is an image", async () => {
+    const big = "x".repeat(100 * 1024 + 5);
+    expect([localAttachment(sent("n.txt", big), true).blob.size, localAttachment(sent("n.txt", big), true).truncated]).toEqual([100 * 1024, true]);
+    expect(localAttachment(sent("n.txt", big)).blob.size).toBe(big.length);
+    expect(localAttachment(sent("a.png", big), true)).toMatchObject({ truncated: false });
   });
 });
 

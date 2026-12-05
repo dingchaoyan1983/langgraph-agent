@@ -153,6 +153,41 @@ describe("Chat sending", () => {
     expect((chat.getState().turns[0] as any).attachments).toEqual([expect.objectContaining({ name: "a.txt" })]);
   });
 
+  it("does not read the stored conversation again after a Run that ended cleanly", async () => {
+    const api = fakeApi();
+    const chat = chatOf(api);
+    await chat.send("hi", []);
+    expect(api.history).not.toHaveBeenCalled();
+    expect(tail(chat)).toMatchObject({ blocks: [{ type: "text", text: "hi" }], end: "done" });
+  });
+
+  it("keeps the bytes of a file it sent, to show it without waiting for the engine's id", async () => {
+    const api = fakeApi();
+    const chat = chatOf(api);
+    await chat.send("see", [{ name: "a.png", data: "eA==" }]);
+    expect(api.history).not.toHaveBeenCalled();
+    expect((chat.getState().turns[0] as any).attachments).toEqual([{ id: "", name: "a.png", mime: "image/png", size: 3, data: "eA==" }]);
+  });
+
+  it("reads the stored conversation when the stream ended without saying how the Run ended", async () => {
+    const api = fakeApi({ send: vi.fn(() => events([ev("text.delta", { text: "part" })])) });
+    const chat = chatOf(api);
+    await chat.send("hi", []);
+    expect(api.history).toHaveBeenCalledOnce();
+  });
+
+  it("reads the stored conversation when a resumed stream ended without a single event", async () => {
+    const api = fakeApi({
+      history: vi.fn(async (): Promise<History> => ({ messages: [{ role: "user", text: "go" }, { role: "assistant", text: "", tool_calls: [{ id: "t1", name: "Task", args: {}, kind: "subagent" }] }], form: null, interrupted: true })),
+      resume: vi.fn(() => events([])),
+    });
+    const chat = chatOf(api);
+    await chat.open("s1");
+    expect(chat.getState().resumable).toBe(true);
+    await chat.resume();
+    expect(api.history).toHaveBeenCalledTimes(2); // the old end of that turn says nothing about what the stream did
+  });
+
   it("takes the message back when the engine refuses it", async () => {
     const refuse = () => (async function* () { throw new HttpError(409, "the session is busy"); })();
     const chat = chatOf(fakeApi({ send: vi.fn(refuse) }));
@@ -169,15 +204,28 @@ describe("Chat sending", () => {
     expect([tail(chat).blocks, chat.getState().error, chat.getState().running]).toEqual([[{ type: "text", text: "part" }], "network down", false]);
   });
 
-  it("learns that a run was cut off from the stored conversation", async () => {
-    const api = fakeApi({
-      send: vi.fn(() => events([ev("tool.call", { id: "t1", name: "Task", args: {}, kind: "subagent" }), ev("run.interrupted")])),
-      history: vi.fn(async () => ({ messages: [], form: null, interrupted: true })),
-    });
+  it("learns from its events that a run was cut off with calls left unanswered", async () => {
+    const api = fakeApi({ send: vi.fn(() => events([ev("tool.call", { id: "t1", name: "Task", args: {}, kind: "subagent" }), ev("run.interrupted")])) });
     const chat = chatOf(api);
-    await chat.open("s1");
     await chat.send("go", []);
+    expect(api.history).not.toHaveBeenCalled();
     expect([chat.getState().resumable, tail(chat).end]).toEqual([true, "interrupted"]);
+  });
+
+  it("offers no continuing for a run that was stopped while it was only talking, or that failed with nothing left unanswered", async () => {
+    for (const end of [ev("run.interrupted"), ev("run.error", { error: "TimeoutError" })]) {
+      const chat = chatOf(fakeApi({ send: vi.fn(() => events([ev("text.delta", { text: "so" }), end])) }));
+      await chat.send("hi", []);
+      expect(chat.getState().resumable).toBe(false);
+    }
+  });
+
+  it("offers continuing after a run that failed with a call left unanswered", async () => {
+    const api = fakeApi({ send: vi.fn(() => events([ev("tool.call", { id: "t1", name: "slow", args: {}, kind: "builtin" }), ev("run.error", { error: "TimeoutError" })])) });
+    const chat = chatOf(api);
+    await chat.send("go", []);
+    expect(api.history).not.toHaveBeenCalled();
+    expect([tail(chat).end, chat.getState().resumable]).toEqual(["error", true]);
   });
 
   it("asks the engine to stop and lets the stream end by itself", async () => {
@@ -287,6 +335,7 @@ describe("Chat switching", () => {
     // the replay starts from the beginning of the run, so what the stored conversation has of it is not shown twice
     expect(chat.getState().turns.map((t) => t.type)).toEqual(["user", "assistant"]);
     expect(tail(chat).blocks).toEqual([{ type: "text", text: "whole answer" }]);
+    expect(api.history).toHaveBeenCalledOnce(); // the one that opening the session made, not another after the replay
   });
 });
 
@@ -316,6 +365,80 @@ describe("Chat stale answers", () => {
     const chat = chatOf(api);
     await chat.start();
     expect(tail(chat).blocks).toEqual([{ type: "text", text: "the whole answer" }]);
+  });
+
+  it("reads the stored conversation after the replay has answered, so a Run that ended in between is whole", async () => {
+    let answered = false;
+    const stored = (text?: string): History => ({ messages: [{ role: "user", text: "go" }, ...(text ? [{ role: "assistant" as const, text, tool_calls: [] }] : [])], form: null, interrupted: false });
+    const api = fakeApi({
+      listSessions: vi.fn(async () => ({ sessions: [session("a", { running: true })], next_cursor: null })),
+      follow: vi.fn(() => {
+        answered = true;
+        return events([ev("run.done")]);
+      }),
+      history: vi.fn(async () => stored(answered ? "the whole answer" : undefined)),
+    });
+    const chat = chatOf(api);
+    await chat.start();
+    expect(api.history).toHaveBeenCalledOnce();
+    expect(tail(chat).blocks).toEqual([{ type: "text", text: "the whole answer" }]);
+  });
+
+  it("tells the user when the replay is refused, and still shows the conversation up to it", async () => {
+    const api = fakeApi({
+      listSessions: vi.fn(async () => ({ sessions: [session("a", { running: true })], next_cursor: null })),
+      follow: vi.fn(() => events([], () => { throw new HttpError(404, "no such session"); })),
+      history: vi.fn(async () => ({ messages: [{ role: "user" as const, text: "go" }], form: null, interrupted: false })),
+    });
+    const chat = chatOf(api);
+    await chat.start();
+    expect([chat.getState().error, chat.getState().turns.map((t) => t.type), chat.getState().running]).toEqual(["no such session", ["user"], false]);
+  });
+
+  it("closes the replay when the conversation cannot be read after it began", async () => {
+    let closed = false;
+    async function* replayed() {
+      try {
+        yield ev("text.delta", { text: "so far" });
+        yield ev("run.done");
+      } finally {
+        closed = true;
+      }
+    }
+    const api = fakeApi({
+      listSessions: vi.fn(async () => ({ sessions: [session("a", { running: true })], next_cursor: null })),
+      follow: vi.fn(() => replayed()),
+      history: vi.fn(async () => { throw new HttpError(500, "broken"); }),
+    });
+    const chat = chatOf(api);
+    await chat.start();
+    expect([chat.getState().error, closed]).toEqual(["broken", true]);
+  });
+
+  it("does not read the conversation of a session it was told to leave while the replay was starting", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    async function* slowStart(_id: string, signal?: AbortSignal) {
+      await gate;
+      if (signal?.aborted) throw new Error("aborted");
+      yield ev("run.done");
+    }
+    const asked: string[] = [];
+    const api = fakeApi({
+      listSessions: vi.fn(async () => ({ sessions: [session("a", { running: true }), session("b")], next_cursor: null })),
+      follow: vi.fn((id: string, signal?: AbortSignal) => slowStart(id, signal)),
+      history: vi.fn(async (id: string) => {
+        asked.push(id);
+        return { messages: [{ role: "user" as const, text: `in ${id}` }], form: null, interrupted: false };
+      }),
+    });
+    const chat = chatOf(api);
+    const opening = chat.open("a");
+    await sleep();
+    await chat.open("b");
+    release();
+    await opening;
+    expect(asked).toEqual(["b"]);
   });
 
   it("keeps the notice that a followed Run was stopped, which the stored conversation does not have", async () => {

@@ -1,6 +1,7 @@
 import type { Api } from "./api.ts";
-import { applyEvent, fromHistory, markForm, pendingForm, type Turn } from "./transcript.ts";
-import type { McpServer, OutgoingAttachment, SessionInfo, WireEvent } from "./types.ts";
+import { mimeOf } from "./attachments.ts";
+import { applyEvent, fromHistory, leftUnanswered, markForm, pendingForm, type Turn } from "./transcript.ts";
+import type { History, McpServer, OutgoingAttachment, SessionInfo, WireEvent } from "./types.ts";
 
 export type ApiLike = Pick<
   Api,
@@ -54,17 +55,6 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 function untilLastUser(turns: Turn[]): Turn[] {
   const at = turns.findLastIndex((t) => t.type === "user");
   return turns.slice(0, at + 1);
-}
-
-/** Messages sent from here show their files by name only; the stored conversation knows their ids. */
-function adoptAttachments(turns: Turn[], stored: Turn[]): Turn[] {
-  const users = stored.filter((t) => t.type === "user");
-  let k = -1;
-  return turns.map((turn) => {
-    if (turn.type !== "user") return turn;
-    const known = users[++k];
-    return known && turn.attachments.some((a) => !a.id) ? { ...turn, attachments: known.attachments } : turn;
-  });
 }
 
 /** Everything the page shows and every action it offers. A view subscribes and reads `getState()`. */
@@ -168,20 +158,59 @@ export class Chat {
     this.controller?.abort();
     const epoch = ++this.epoch;
     this.set({ sessionId: id, turns: [], running: false, resumable: false, error: null });
+    // The list's `running` is as old as the list, so it is read again: it decides whether to follow a Run.
+    await this.refreshSessions().catch(() => {});
+    if (epoch !== this.epoch) return;
+    if (this.state.sessions.find((s) => s.id === id)?.running) {
+      await this.run((signal) => this.replay(id, epoch, signal));
+      return;
+    }
     let history;
     try {
-      // The list's `running` is as old as the list, so it is read again: it decides whether to follow a Run.
-      [history] = await Promise.all([this.api.history(id), this.refreshSessions().catch(() => {})]);
+      history = await this.api.history(id);
     } catch (err) {
       if (epoch === this.epoch) this.fail(err);
       return;
     }
     if (epoch !== this.epoch) return;
-    const going = this.state.sessions.find((s) => s.id === id)?.running ?? false;
-    const turns = fromHistory(history);
-    // A Run that is going is replayed from its start, so what the stored conversation has of it would be shown twice.
-    this.set({ turns: going ? untilLastUser(turns) : turns, resumable: history.interrupted && !going });
-    if (going) await this.run((signal) => this.api.follow(id, signal), undefined, true);
+    this.set({ turns: fromHistory(history), resumable: history.interrupted });
+  }
+
+  /**
+   * A Run that is going, replayed from its start. The stored conversation is read only once the replay has answered: a Run
+   * that ended in between has saved its whole answer by then, so what was stored before it and the replay make up everything.
+   */
+  private async *replay(id: string, epoch: number, signal: AbortSignal): AsyncGenerator<WireEvent> {
+    const events = this.api.follow(id, signal)[Symbol.asyncIterator]();
+    try {
+      let first: IteratorResult<WireEvent> | undefined;
+      let failure: unknown;
+      try {
+        first = await events.next();
+      } catch (err) {
+        failure = err;
+      }
+      if (epoch !== this.epoch) return;
+      let history: History | undefined;
+      try {
+        history = await this.api.history(id);
+      } catch (err) {
+        failure ??= err;
+      }
+      if (epoch !== this.epoch) return;
+      if (history) {
+        const turns = fromHistory(history);
+        // A Run that ended before the replay began says only that it is done: its answer is in the stored conversation, whole.
+        // One that is going is replayed from its start, so what the stored conversation has of it would be shown twice.
+        // shortcut: for an ended Run its `interrupted` flag is dropped, so "continue" shows only after a reload; use it here if that matters.
+        const ended = first?.done || first?.value.type === "run.done";
+        this.set({ turns: ended ? turns : untilLastUser(turns) });
+      }
+      if (failure) throw failure;
+      for (let next = first; next && !next.done; next = await events.next()) yield next.value;
+    } finally {
+      await events.return?.(undefined);
+    }
   }
 
   async remove(id: string): Promise<void> {
@@ -222,7 +251,7 @@ export class Chat {
       this.set({ sessionId: id });
     }
     const before = this.state.turns;
-    const attachments = files.map((f) => ({ id: "", name: f.name, mime: "", size: Math.floor((f.data.length * 3) / 4) }));
+    const attachments = files.map((f) => ({ id: "", name: f.name, mime: mimeOf(f.name), size: Math.floor((f.data.length * 3) / 4), data: f.data }));
     this.set({ turns: [...before, { type: "user", text, attachments }] });
     const sessionId = id;
     return this.run((signal) => this.api.send(sessionId, text, files, signal), before);
@@ -261,8 +290,7 @@ export class Chat {
     }
   }
 
-  /** `replay`: the source replays a Run from its start, and may find it over already. */
-  private async run(source: Source, restore?: Turn[], replay = false): Promise<boolean> {
+  private async run(source: Source, restore?: Turn[]): Promise<boolean> {
     const epoch = this.epoch;
     const controller = (this.controller = new AbortController());
     this.set({ running: true, resumable: false, error: null });
@@ -282,23 +310,26 @@ export class Chat {
     } finally {
       if (epoch === this.epoch) {
         this.set({ running: false });
-        await this.settle(epoch, replay);
+        await this.settle(epoch, began);
       }
     }
     return true;
   }
 
   /** After a Run: what the engine now holds about the session, which the events do not say. */
-  private async settle(epoch: number, replay: boolean): Promise<void> {
+  private async settle(epoch: number, began: boolean): Promise<void> {
     const id = this.state.sessionId;
     if (!id) return;
+    // The events say how a Run ended, and with it what the stored conversation would add: the answer, the question waiting
+    // for the user, the calls left without a result. The conversation is read only when the stream did not say: it gave
+    // no event at all (an `end` left on the turn is from before), or it stopped before the end.
+    const last = this.state.turns.at(-1);
+    const said = began && last?.type === "assistant" && last.end !== undefined;
+    if (said) this.set({ resumable: leftUnanswered(this.state.turns) });
     try {
-      const [history] = await Promise.all([this.api.history(id), this.refreshSessions().catch(() => {}), this.refreshMcp()]);
-      if (epoch !== this.epoch) return;
-      // A Run that ended before the replay began says only that it is done: its answer is in the stored conversation.
-      const last = this.state.turns.at(-1);
-      const ended = replay && last?.type === "assistant" && last.end === "done" && last.blocks.length === 0;
-      let turns = ended ? fromHistory(history) : adoptAttachments(this.state.turns, fromHistory(history));
+      const [history] = await Promise.all([said ? undefined : this.api.history(id), this.refreshSessions().catch(() => {}), this.refreshMcp()]);
+      if (!history || epoch !== this.epoch) return;
+      let turns = this.state.turns;
       if (history.form && !pendingForm(turns)) turns = applyEvent(turns, { type: "form.requested", data: history.form });
       this.set({ turns, resumable: history.interrupted });
     } catch {

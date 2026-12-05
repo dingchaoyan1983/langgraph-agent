@@ -173,6 +173,13 @@ export function applyEvent(turns: Turn[], event: WireEvent): Turn[] {
   return continuing ? [...turns.slice(0, -1), turn] : [...turns, turn];
 }
 
+/** Whether a Run that ended early left calls without a result, which `resume` can finish: what the engine reports as `interrupted`. */
+export function leftUnanswered(turns: Turn[]): boolean {
+  const last = turns[turns.length - 1];
+  if (last?.type !== "assistant" || (last.end !== "interrupted" && last.end !== "error") || pendingForm(turns)) return false;
+  return last.blocks.some((b) => b.type === "tool" && (b.call.status === "stopped" || b.call.status === "running"));
+}
+
 /** The question the user has yet to answer, if any. */
 export function pendingForm(turns: Turn[]): { callId: string; fields: FormField[] } | undefined {
   for (let i = turns.length - 1; i >= 0; i--) {
