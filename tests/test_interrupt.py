@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from langchain_core.messages import ToolMessage
 
-from fakes import FakeModel, ai, calls, is_subagent
+from fakes import FakeModel, Staggered, ai, calls, is_subagent, three_subagents
 from lgagent.engine import Engine, InvalidSessionId, RunInterrupted, WrongUser
 
 USER = "alice"
@@ -44,6 +44,58 @@ async def test_interrupting_ends_the_run_and_tells_its_subscribers(db):
             with pytest.raises(RunInterrupted):
                 await watcher
         assert "s1" not in engine._runs
+
+
+async def collect(stream):
+    """What a subscriber saw before the stream ended, including when it ended with the interrupt."""
+    items = []
+    try:
+        async for item in stream:
+            items.append(item)
+    except RunInterrupted:
+        pass
+    return items
+
+
+def lifecycle(items):
+    return [(c["event"], c["id"]) for m, c in items if m == "custom" and c["event"] in ("task.started", "task.finished", "task.stopped")]
+
+
+async def test_interrupting_stops_the_subagents_that_are_still_working_and_says_so(db):
+    async with Engine.open(db, three_subagents()) as engine:
+        sender = asyncio.create_task(collect(engine.send("s1", "go", user_id=USER)))
+        await asyncio.sleep(0.5)
+        follower = asyncio.create_task(collect(engine.subscribe("s1", user_id=USER)))
+        await asyncio.sleep(0.1)
+        await engine.interrupt("s1", user_id=USER)
+        for items in await asyncio.gather(sender, follower):
+            events = lifecycle(items)
+            assert sorted(e for e in events if e[0] == "task.stopped") == [("task.stopped", "t2"), ("task.stopped", "t3")]
+            assert ("task.finished", "t1") in events and ("task.stopped", "t1") not in events
+            # each stop comes after its start, and a Subagent is stopped once
+            for subagent in ("t2", "t3"):
+                assert events.index(("task.started", subagent)) < events.index(("task.stopped", subagent))
+
+
+async def test_an_interrupt_with_no_subagent_working_publishes_no_task_event(db):
+    async with Engine.open(db, slow()) as engine:
+        sender = asyncio.create_task(collect(engine.send("s1", "go", user_id=USER)))
+        await asyncio.sleep(0.2)
+        await engine.interrupt("s1", user_id=USER)
+        assert lifecycle(await sender) == []
+
+
+async def test_a_resumed_run_still_finishes_what_an_interrupt_stopped(db):
+    async with Engine.open(db, three_subagents()) as engine:
+        sender = asyncio.create_task(collect(engine.send("s1", "go", user_id=USER)))
+        await asyncio.sleep(0.5)
+        await engine.interrupt("s1", user_id=USER)
+        await sender
+    quick = Staggered(respond=lambda m: ai("sub done") if is_subagent(m) else ai("all done"))
+    async with Engine.open(db, quick) as engine:
+        assert await engine.interrupted("s1", user_id=USER)
+        await drain(engine.resume("s1", user_id=USER))
+        assert (await engine.messages("s1", user_id=USER))[-1].text == "all done"
 
 
 async def test_interrupting_without_a_run_does_nothing(db):

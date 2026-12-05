@@ -25,6 +25,7 @@ from .attachments import (
     reference,
 )
 from .catalog import Catalog, McpStatus
+from .events import TASK_FAILED, TASK_FINISHED, TASK_STARTED, TASK_STOPPED, task_event
 from .forms import FormField, InvalidAnswer, validate_answer
 from .graph import build_graph
 from .mcp_credentials import CredentialStore
@@ -90,9 +91,19 @@ class _Run:
         self.error: Exception | None = None
         self.task: asyncio.Task | None = None
         self.interrupted = False
+        # shortcut: built from published events only, so a Subagent whose start was written but not yet read when the Run was cancelled gets no task.stopped, and one whose end was written but not yet read gets a spurious one; have the task node register itself if that ever matters.
+        # Subagents that have started and not ended, in the order they started.
+        self.open_tasks: dict[str, None] = {}
         self._changed = asyncio.Condition()
 
     async def publish(self, item: tuple) -> None:
+        mode, chunk = item
+        if mode == "custom":
+            event = chunk.get("event")
+            if event == TASK_STARTED:
+                self.open_tasks[chunk["id"]] = None
+            elif event in (TASK_FINISHED, TASK_FAILED):
+                self.open_tasks.pop(chunk["id"], None)
         async with self._changed:
             self.items.append(item)
             self._changed.notify_all()
@@ -481,6 +492,8 @@ class Engine:
             if not run.interrupted:  # the engine is closing
                 raise
             error = RunInterrupted(session_id)
+            for subagent_id in run.open_tasks:
+                await run.publish(("custom", task_event(TASK_STOPPED, subagent_id)))
         except Exception as err:
             error = err
             if not isinstance(err, _CALLER_ERRORS):

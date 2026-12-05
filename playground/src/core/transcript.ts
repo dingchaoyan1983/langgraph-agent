@@ -1,10 +1,10 @@
 import type { AttachmentRef, FormField, History, KindInfo, WireEvent } from "./types.ts";
 
-export type CallStatus = "running" | "done" | "error";
+export type CallStatus = "running" | "done" | "error" | "stopped";
 
 /** What a Subagent's own tool call looked like; the events carry no id for it, so a result finds its call by name. */
 export type TaskCall = { name: string; args: Record<string, unknown>; status: CallStatus; result?: string } & KindInfo;
-export type Task = { description: string; status: "running" | "finished" | "failed"; text: string; calls: TaskCall[] };
+export type Task = { description: string; status: "running" | "finished" | "failed" | "stopped"; text: string; calls: TaskCall[] };
 export type FormState = { fields: FormField[]; state: "pending" | "answered" | "cancelled" };
 
 export type ToolCall = {
@@ -35,6 +35,17 @@ const blank = (): AssistantTurn => ({ type: "assistant", blocks: [], needsAuth: 
 
 function kindOf(source: KindInfo): KindInfo {
   return { kind: source.kind, ...(source.server ? { server: source.server } : {}) };
+}
+
+/** A stopped Run leaves calls without a result: they read as stopped rather than running for ever, and run again when the Run is resumed. */
+function flip(turn: AssistantTurn, from: "running" | "stopped", to: "running" | "stopped"): void {
+  for (const block of turn.blocks) {
+    if (block.type !== "tool") continue;
+    const { call } = block;
+    if (call.status === from) call.status = to;
+    if (call.task?.status === from) call.task.status = to;
+    for (const inner of call.task?.calls ?? []) if (inner.status === from) inner.status = to;
+  }
 }
 
 function findCall(turns: Turn[], id: string): ToolCall | undefined {
@@ -69,14 +80,20 @@ export function fromHistory(history: History): Turn[] {
     if (call) call.form = { fields: history.form.fields, state: "pending" };
   }
   const tail = turns[turns.length - 1];
-  if (history.interrupted && tail?.type === "assistant") tail.end = "interrupted";
+  if (history.interrupted && tail?.type === "assistant") {
+    tail.end = "interrupted";
+    flip(tail, "running", "stopped");
+  }
   return turns;
 }
 
 function apply(turn: AssistantTurn, event: WireEvent): void {
   const d = event.data;
   const own = (): ToolCall | undefined => findCall([turn], d.id);
-  if (!event.type.startsWith("run.")) delete turn.end;
+  if (!event.type.startsWith("run.")) {
+    if (turn.end === "interrupted") flip(turn, "stopped", "running");
+    delete turn.end;
+  }
   switch (event.type) {
     case "text.delta": {
       const tail = turn.blocks[turn.blocks.length - 1];
@@ -117,6 +134,14 @@ function apply(turn: AssistantTurn, event: WireEvent): void {
       if (task) task.status = event.type === "task.finished" ? "finished" : "failed";
       break;
     }
+    case "task.stopped": {
+      const task = own()?.task;
+      if (task) {
+        task.status = "stopped";
+        for (const inner of task.calls) if (inner.status === "running") inner.status = "stopped";
+      }
+      break;
+    }
     case "form.requested": {
       const call = findCall([turn], d.form_id);
       if (call) call.form = { fields: d.fields, state: "pending" };
@@ -130,6 +155,7 @@ function apply(turn: AssistantTurn, event: WireEvent): void {
       break;
     case "run.interrupted":
       turn.end = "interrupted";
+      flip(turn, "running", "stopped");
       break;
     case "run.error":
       turn.end = "error";

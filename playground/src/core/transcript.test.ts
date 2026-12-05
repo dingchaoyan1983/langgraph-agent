@@ -62,6 +62,12 @@ describe("fromHistory", () => {
     const turns = fromHistory(history([{ role: "user", text: "go" }, { role: "assistant", text: "", tool_calls: [{ id: "t1", name: "Task", args: {}, kind: "subagent" }] }], { interrupted: true }));
     expect((turns[1] as AssistantTurn).end).toBe("interrupted");
   });
+
+  it("shows the calls an interrupted run left without a result as stopped", () => {
+    const turns = fromHistory(history([{ role: "user", text: "go" }, { role: "assistant", text: "", tool_calls: [{ id: "t1", name: "Task", args: {}, kind: "subagent" }] }], { interrupted: true }));
+    const block = (turns[1] as AssistantTurn).blocks[0];
+    expect(block.type === "tool" && block.call.status).toBe("stopped");
+  });
 });
 
 describe("applyEvent", () => {
@@ -144,6 +150,37 @@ describe("applyEvent", () => {
     const failed = run([ev("text.delta", { text: "a" }), ev("run.error", { error: "TimeoutError" })]);
     expect([last(failed).end, last(failed).error]).toEqual(["error", "TimeoutError"]);
     expect(last(run([ev("run.done"), ev("text.delta", { text: "more" })])).end).toBeUndefined();
+  });
+
+  it("shows what had no result yet as stopped, not running, when the run is stopped", () => {
+    const turns = run([
+      ev("tool.call", { id: "t1", name: "Task", args: {}, kind: "subagent" }),
+      ev("tool.call", { id: "t2", name: "add", args: {}, kind: "builtin" }),
+      ev("tool.result", { id: "t2", name: "add", content: "2", status: "success", kind: "builtin" }),
+      ev("task.started", { id: "t1", description: "write" }),
+      ev("task.tool_call", { id: "t1", name: "search", args: {}, kind: "builtin" }),
+      ev("run.interrupted"),
+    ]);
+    const [task, add] = last(turns).blocks.map((b) => (b.type === "tool" ? b.call : undefined));
+    expect([task?.status, task?.task?.status, task?.task?.calls[0].status, add?.status]).toEqual(["stopped", "stopped", "stopped", "done"]);
+  });
+
+  it("shows a Subagent as stopped when the engine says it was, with the calls it had not finished", () => {
+    const turns = run([
+      ev("tool.call", { id: "t1", name: "Task", args: {}, kind: "subagent" }),
+      ev("task.started", { id: "t1", description: "write" }),
+      ev("task.tool_call", { id: "t1", name: "search", args: {}, kind: "builtin" }),
+      ev("task.stopped", { id: "t1" }),
+    ]);
+    const call = last(turns).blocks[0];
+    expect(call.type === "tool" && [call.call.task?.status, call.call.task?.calls[0].status]).toEqual(["stopped", "stopped"]);
+  });
+
+  it("runs again what was stopped once the run is resumed", () => {
+    const stopped = run([ev("tool.call", { id: "t1", name: "slow", args: {}, kind: "builtin" }), ev("run.interrupted")]);
+    const resumed = run([ev("text.delta", { text: "back" })], stopped);
+    const call = last(resumed).blocks[0];
+    expect(call.type === "tool" && call.call.status).toBe("running");
   });
 
   it("ignores what refers to a call it does not have", () => {

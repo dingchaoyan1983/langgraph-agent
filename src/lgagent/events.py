@@ -8,8 +8,9 @@ TASK_TOOL_CALL = "task.tool_call"
 TASK_TOOL_RESULT = "task.tool_result"
 TASK_FINISHED = "task.finished"
 TASK_FAILED = "task.failed"
+TASK_STOPPED = "task.stopped"  # published by the engine, not by the task: an interrupt cancels the task before it could say so
 
-TASK_LIFECYCLE = {TASK_STARTED, TASK_FINISHED, TASK_FAILED}
+TASK_LIFECYCLE = {TASK_STARTED, TASK_FINISHED, TASK_FAILED, TASK_STOPPED}
 
 # An MCP server the user must authorize before the Run can use its tools: {"event": MCP_NEEDS_AUTH, "server": name}.
 MCP_NEEDS_AUTH = "mcp.needs_auth"

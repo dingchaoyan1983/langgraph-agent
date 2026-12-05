@@ -37,6 +37,7 @@ def test_rejects_an_unreadable_integer():
     [
         ({"event": "task.started", "id": "t1", "description": "adder"}, "[task.started t1] adder"),
         ({"event": "task.finished", "id": "t1"}, "[task.finished t1]"),
+        ({"event": "task.stopped", "id": "t1"}, "[task.stopped t1]"),
         ({"event": "task.delta", "id": "t1", "text": "hi"}, "[task.delta t1] hi"),
         ({"event": "task.tool_call", "id": "t1", "name": "add", "args": {"a": 1}}, "[task.tool_call t1] add {'a': 1}"),
         ({"event": "task.tool_result", "id": "t1", "name": "add", "content": "3"}, "[task.tool_result t1] add: 3"),

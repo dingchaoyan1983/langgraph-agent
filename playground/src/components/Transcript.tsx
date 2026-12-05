@@ -11,7 +11,9 @@ const short = (value: unknown) => {
   return text.length > 80 ? `${text.slice(0, 80)}…` : text;
 };
 
-const STATUS = { running: "运行中", waiting: "等待回答", answered: "已回答", cancelled: "已取消", done: "完成", error: "失败" } as const;
+const STATUS = { running: "运行中", waiting: "等待回答", answered: "已回答", cancelled: "已取消", done: "完成", error: "失败", stopped: "已停止" } as const;
+
+const TASK_STATUS = { running: "running", stopped: "stopped", failed: "error", finished: "done" } as const;
 
 /** What to say about a call: a question says what became of it, which a bare "done" or "failed" would not. */
 function label(call: ToolCall): keyof typeof STATUS {
@@ -47,7 +49,7 @@ function SubagentView({ call, sessionId }: { call: ToolCall; sessionId: string }
     return (
       <div className="subagent">
         <div>
-          <strong>{call.task.description}</strong> <Status status={call.task.status === "running" ? "running" : call.task.status === "failed" ? "error" : "done"} />
+          <strong>{call.task.description}</strong> <Status status={TASK_STATUS[call.task.status]} />
         </div>
         {call.task.text && <div className="text muted">{call.task.text}</div>}
         {call.task.calls.map((c, i) => (

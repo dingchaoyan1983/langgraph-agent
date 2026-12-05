@@ -48,3 +48,21 @@ class FakeModel(BaseChatModel):
         if delay:
             await asyncio.sleep(delay)
         return self._generate(messages, stop, run_manager, **kwargs)
+
+
+class Staggered(FakeModel):
+    """A Subagent whose prompt is "slow" takes five seconds; the others answer at once."""
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+        if is_subagent(messages) and messages[1].content == "slow":
+            await asyncio.sleep(5)
+        return self._generate(messages, stop, run_manager, **kwargs)
+
+
+def three_subagents():
+    def respond(messages):
+        if is_subagent(messages):
+            return ai("sub done")
+        return calls(*[(f"t{i}", "Task", {"description": f"d{i}", "prompt": p}) for i, p in enumerate(["quick", "slow", "slow"], start=1)])
+
+    return Staggered(respond=respond)

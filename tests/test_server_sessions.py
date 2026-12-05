@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from fakes import FakeModel, ai
+from fakes import FakeModel, ai, three_subagents
 from http_helpers import frames, serving
 
 BOB = {"X-User-Id": "bob"}
@@ -117,6 +117,16 @@ async def test_interrupting_ends_the_stream_with_run_interrupted(db):
         assert response.status_code == 200
         assert frames(response) == [{"type": "run.interrupted", "data": {}}]
         assert (await http.get("/sessions")).json()["sessions"][0]["running"] is False
+
+
+async def test_interrupting_tells_the_client_which_subagents_were_stopped(db):
+    async with serving(db, three_subagents()) as (http, _):
+        running = asyncio.create_task(http.post("/sessions/s1/messages", json={"text": "go"}))
+        await asyncio.sleep(0.5)
+        await http.post("/sessions/s1/interrupt")
+        sent = frames(await running)
+        assert [f["type"] for f in sent][-3:] == ["task.stopped", "task.stopped", "run.interrupted"]
+        assert sorted(f["data"]["id"] for f in sent if f["type"] == "task.stopped") == ["t2", "t3"]
 
 
 async def test_a_follower_sees_the_interrupt_too(db):
