@@ -10,9 +10,9 @@ uv run lgagent serve [--host 127.0.0.1] [--port 8000] [--public-url URL]   # HTT
 uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 ```
 
-终端命令：`/watch` 开关 Subagent 过程的实时显示（默认只显示开始与结束）、`/trace <id>` 回看某个 Subagent 的完整过程（id 见 `[task.started <id>]`）、`/resume` 续跑被中断的 Run（会话启动时若有未完成的 Run 会提示；直接发消息则放弃它）、`/exit` 退出。
+终端命令：`/watch` 开关 Subagent 过程的实时显示（默认只显示开始与结束）、`/trace <id>` 回看某个 Subagent 的完整过程（id 见 `[task.started <id>]`）、`/resume` 续跑被中断的 Run（会话启动时若有未完成的 Run 会提示；直接发消息则放弃它）、`/topics <句子>` 用当前话题限制判断一句话（不写进 Session，打印 `allowed` 或 `blocked` 与理由）、`/exit` 退出。
 
-可选环境变量：`LG_MODEL`（默认 `deepseek-v4.1-flash-1017`）、`LG_BASE_URL`（默认 `https://www.dmxapi.cn/v1`）、`LG_MODEL_TIMEOUT`（模型请求超时秒数，默认 60）。
+可选环境变量：`LG_MODEL`（默认 `deepseek-v4.1-flash-1017`）、`LG_BASE_URL`（默认 `https://www.dmxapi.cn/v1`）、`LG_MODEL_TIMEOUT`（模型请求超时秒数，默认 60）、`LG_GUARD_MODEL`（话题检查用的模型，缺省同 `LG_MODEL`；它要能看图，因为图片附件也会交给它判断）。
 
 ## 引擎事件流（约定）
 
@@ -21,6 +21,7 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 - `("messages", (消息块, meta))`：只有 Agent 的回复 token，`meta["langgraph_node"] == "agent"`。
 - `("updates", {节点名: 更新})`：节点完成时的状态更新，工具调用和工具结果在这里；Form 暂停时是 `{"__interrupt__": (...)}`。
 - `("custom", {...})`：Subagent 的过程，事件名和字段见 `src/lgagent/events.py`，每条都带 `id`（Subagent id）。另有 `mcp.needs_auth`（带 `server` 名）：某个 MCP 服务需要用户授权，这个 Run 用不上它的工具。
+- 拦截时还有 `("custom", {"event": "topic.blocked", "text": 拒绝语})`，以及 guard 节点自己的 `("updates", {"guard": ...})`（HTTP 层不转发它，CLI 忽略它）。
 
 护栏（`Engine.open` 的参数）：`max_steps`（默认 50）、`run_timeout`（默认 600 秒）、`subagent_timeout`（默认 120 秒）、`tool_timeout`（默认 120 秒，单个工具调用的上限，超时得到 `Tool failed: TimeoutError`）。主 Run 达到上限时订阅者收到 `GraphRecursionError` 或 `TimeoutError`；Subagent 达到上限或超时时，父 Agent 收到一条 `Subagent failed: ...` 的错误工具结果并继续。
 
@@ -43,6 +44,8 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 
 ```
 agent-data/
+  global/topics.md                      话题限制（见「话题限制」一节）
+  global/refusal.md                     被拦截时的回复（可选）
   global/mcp.json                       所有用户可见
   global/skills/<name>/SKILL.md
   users/<user_id>/mcp.json              只有该用户可见
@@ -77,6 +80,24 @@ agent-data/
 
 限制：令牌以明文存放在 SQLite 里；没有"撤销授权"，重新授权会覆盖旧凭据；必须能用本地浏览器打开授权地址。
 
+## 话题限制
+
+管理员用一份全局白名单规定 Agent 只回应哪些话题（术语见 `CONTEXT.md`）。每条经 `send` 到来的用户消息交给 Agent 之前，主图的 guard 节点先用一次模型调用判断它在不在白名单之内；`reply`、`cancel`、`resume`、Form 的回答与 Subagent 的任务描述不检查。
+
+- `agent-data/global/topics.md`：自然语言，整段放进分类提示词，可以写话题清单、不放行的例子、边界说明。文件不存在或只有空白就不检查（清空文件即关闭）；没给 `root` 也不检查。每个 `send` 开始时重读，改了下一条消息就生效，进行中的 Run 不受影响。文件读不了（权限、不是 UTF-8）算检查出错。
+- `agent-data/global/refusal.md`（可选）：被拦截时回复的那句话；不存在、空白或读不了就用内置的一句中文（读不了时记一条 warning）。
+- `LG_GUARD_MODEL`：分类用的模型，缺省同 `LG_MODEL`（`Engine.open(guard_model=)`）；它要能看图。超时与重试沿用 `LG_MODEL_TIMEOUT` 和客户端的 2 次重试。
+- 判断依据：最新一条消息加最近 2 轮文字；文本附件最多读前 4000 个字符；图片直接给图；整条消息当一个请求来判；拿不准时放行；每条消息独立判定。
+- 拦截：Session 里留下这条用户消息和一条拒绝回复（历史里带 `blocked: true`），Agent 不被调用，流里是 `topic.blocked {text}` 然后 `run.done`。
+- 检查出错（模型调用失败、输出不是 `{"allowed", "reason"}` 的 JSON、`topics.md` 读不了）不放行，Run 以 `run.error {error: "TopicCheckFailed"}` 结束；用户重发时，上次没通过检查的那条消息会被删掉，不会出现两份（附件文件留到 Session 删除）。被打断的检查同理，且这种 Session 不能 `resume`，只能重发。
+- 日志：拦截记一条 info（session、user、reason，不含消息原文）；检查出错记 error。
+- `Engine.check_topic(text, user_id=)` 与终端的 `/topics <句子>` 用当前的 `topics.md` 判断一句话，不写进任何 Session；未配置时返回 `None`。
+- 评测：`uv run python tests/eval_topics.py` 用真实模型跑 `tests/eval/topic_cases.jsonl` 并打印准确率与误判（需要 key，不进测试套件）；改提示词、话题或模型后手动跑。
+
+误判排查：被误拦时看服务端日志里的拦截记录（`reason`），再用 `GET /sessions/{id}/messages` 看原消息；改 `topics.md` 后下一条消息生效，用 `/topics` 验证。该拦没拦的（放行的误判）日志里没有，只能从 Session 历史里找。
+
+限制：不防针对分类模型本身的越狱，也不防在消息里伪造 `</message>` 之类的标签；只防单条消息，多轮逐步引导不拦；Agent 通过工具或 MCP 取得的话题外内容、Agent 的回复都不检查；故意写得含糊的消息会因"拿不准放行"而通过；最坏情况下用户约等 3 分钟才收到 `run.error`（60 秒超时乘上 2 次重试）。
+
 ## HTTP 服务
 
 `uv run lgagent serve` 把 Engine 暴露成 HTTP + SSE（`src/lgagent/server.py`）。它**信任 `X-User-Id` 请求头，不做认证、不做 TLS**：默认只监听 `127.0.0.1`，对外提供时要放在会做认证的网关后面，由网关写入这个头。`user_id` 和 `session_id` 的字符规则同上，不合法得到 400。
@@ -93,7 +114,7 @@ agent-data/
 | `POST /sessions/{id}/form/cancel` `{"message": "..."}`（可省略） | 取消待答 Form，响应同上 |
 | `POST /sessions/{id}/resume` | 续跑被打断的 Run，响应同上 |
 | `GET /sessions/{id}/events` | 从头接上正在进行的 Run（断线重连用）；没有 Run 时只有一条 `run.done` |
-| `GET /sessions/{id}/messages` | `{"messages": [...], "form": 待答 Form 或 null, "interrupted": bool}`；带文件的用户消息有 `attachments: [{id, name, mime, size}]`，没有文件内容 |
+| `GET /sessions/{id}/messages` | `{"messages": [...], "form": 待答 Form 或 null, "interrupted": bool}`；带文件的用户消息有 `attachments: [{id, name, mime, size}]`，没有文件内容；被话题限制拦截的拒绝回复多一个 `blocked: true` |
 | `GET /sessions/{id}/attachments/{attachment_id}` | 下载原文件 |
 | `GET /sessions/{id}/attachments/{attachment_id}/preview` | 内联预览；文本最多 100KB，`X-Preview-Truncated` 说明是否被截断 |
 | `GET /sessions/{id}/subagents/{subagent_id}/messages` | 某个 Subagent 的完整过程 |
@@ -103,7 +124,7 @@ agent-data/
 | `DELETE /mcp/{name}/authorize` | 取消进行中的授权，204 |
 | `GET /oauth/callback` | 浏览器授权后被重定向到这里，不带用户头 |
 
-SSE 的每一帧是 `data: {"type": ..., "data": {...}}`，事件有：`text.delta {text}`、`tool.call {id, name, args, kind, server?}`、`tool.result {id, name, content, status, kind, server?}`、`form.requested {form_id, fields}`、`task.started` / `task.delta` / `task.tool_call` / `task.tool_result` / `task.finished` / `task.failed` / `task.stopped`（都带 Subagent 的 `id`）、`mcp.needs_auth {server}`，最后一帧是 `run.done {}`、`run.interrupted {}`（被中断）或 `run.error {error: 异常类型名}`。Form 暂停时流以 `form.requested`、`run.done` 结束，回答后再用 `form/reply` 开一条新流。中断时，每个还没结束的 Subagent 在 `run.interrupted` 之前收到一个 `task.stopped`（自己已经结束的不收）；历史接口没有这个信息，刷新之后看到的是没有结果的 `Task` 调用加 `interrupted: true`，客户端自己推断。
+SSE 的每一帧是 `data: {"type": ..., "data": {...}}`，事件有：`text.delta {text}`、`tool.call {id, name, args, kind, server?}`、`tool.result {id, name, content, status, kind, server?}`、`form.requested {form_id, fields}`、`task.started` / `task.delta` / `task.tool_call` / `task.tool_result` / `task.finished` / `task.failed` / `task.stopped`（都带 Subagent 的 `id`）、`mcp.needs_auth {server}`、`topic.blocked {text}`（用户消息被话题限制拦截，`text` 是拒绝语，之后照常 `run.done`），最后一帧是 `run.done {}`、`run.interrupted {}`（被中断）或 `run.error {error: 异常类型名}`（话题检查失败时是 `TopicCheckFailed`，客户端应提示重发）。Form 暂停时流以 `form.requested`、`run.done` 结束，回答后再用 `form/reply` 开一条新流。中断时，每个还没结束的 Subagent 在 `run.interrupted` 之前收到一个 `task.stopped`（自己已经结束的不收）；历史接口没有这个信息，刷新之后看到的是没有结果的 `Task` 调用加 `interrupted: true`，客户端自己推断。
 
 错误：401 缺 `X-User-Id`；400 id、游标、请求体、答案或文件不合法（文件的原因写在 `error` 里）；404 不是你的 Session、不存在的 Session 或附件（响应完全相同，不透露它存在；发消息和创建除外，见下）、没有这个 OAuth 服务；409 Session 正忙、有待答 Form、没有待答 Form、没有可续跑的 Run；413 请求体超过上限（发消息的上限是附件个数 × 单个大小 × 4/3 + 64KB，默认约 33MB；回答 Form、取消 Form、粘贴回调地址这几个小请求只有 64KB；都是不读完就拒绝）。这些都在流开始前返回；流开始后的失败以最后一帧 `run.error` 到达，HTTP 状态仍是 200。第一个事件产生之前不会发响应头（Run 正在加载 MCP 工具）。
 
@@ -131,7 +152,8 @@ cd playground; pnpm install; pnpm dev # 终端 2：网页，http://localhost:517
 - **停止与续跑**：生成时按钮变成"停止"；Run 被打断（比如引擎重启）后，页面提示"继续"，直接发新消息则放弃它。运行中刷新页面，会重新接上这个 Run（`GET events`），从这个 Run 的开头回放。
 - **MCP 授权**：侧栏列出能用的 MCP 服务，需要授权的有"授权"按钮，会开一个新窗口走授权页；授权服务器把浏览器重定向回引擎的 `/oauth/callback`（默认 `http://127.0.0.1:8000`，浏览器必须访问得到，不然给 `lgagent serve` 配 `--public-url`），页面轮询状态自动更新。回不来时，在等待的 3 分钟内把浏览器最后的地址贴进输入框也可以完成。
 - **附件**：📎 选文件（图片和文本，最多 5 个、每个 5MB，与引擎默认一致），发出后点标签预览或下载；文件是用请求头取回再显示的，不是直接链接。
+- **拦截**：被话题限制拦截的回复带"已拦截"徽标，实时和刷新后都有；`TopicCheckFailed` 显示为"话题检查失败，请重发"。
 
-不需要模型 key 的演示：`uv run python tests/playground_demo.py --port 8000` 起一个用脚本化模型的引擎，再 `pnpm dev`。在页面里发 `tools`（一次调用内置、Skill、MCP 和不存在的工具）、`subagent`、`form`、`slow`（30 秒，用来试"停止"）、`whoami`（授权 `demo` 之后调用它的 OAuth 工具），其余消息回显（小写）。关键字出现在消息里（包括附件的内容和文件名）就会触发。
+不需要模型 key 的演示：`uv run python tests/playground_demo.py --port 8000` 起一个用脚本化模型的引擎，再 `pnpm dev`。在页面里发 `tools`（一次调用内置、Skill、MCP 和不存在的工具）、`subagent`、`form`、`slow`（30 秒，用来试"停止"）、`whoami`（授权 `demo` 之后调用它的 OAuth 工具），其余消息回显（小写）。关键字出现在消息里（包括附件的内容和文件名）就会触发。含 `weather` 或 `天气` 的消息会被话题限制拦截。
 
 限制：重新接上一个在 Form 回答之后、或被"继续"之后才接着跑的 Run 时，只看得到这个 Run 自己的部分（回放从那个 Run 的开头开始，而页面是从最后一条用户消息之后重建的）；工具结果只显示前 2000 个字符。

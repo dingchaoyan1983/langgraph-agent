@@ -3,7 +3,7 @@ import json
 import pytest
 
 from http_helpers import frames, serving
-from playground_demo import make_model, make_root
+from playground_demo import make_guard, make_model, make_root
 
 
 @pytest.fixture
@@ -62,3 +62,11 @@ async def test_anything_else_is_echoed_with_a_note_on_its_files(db, root):
     async with serving(db, make_model(), root=root) as (http, _):
         events = await say(http, "hello there")
         assert "You said: 'hello there'." in "".join(e["data"]["text"] for e in events if e["type"] == "text.delta")
+
+
+async def test_a_message_about_the_weather_is_blocked_by_the_demo_guard(db, root):
+    (root / "global" / "topics.md").write_text("Anything but the weather.", encoding="utf-8")
+    async with serving(db, make_model(), guard_model=make_guard(), root=root) as (http, _):
+        assert [e["type"] for e in await say(http, "what is the weather?")] == ["topic.blocked", "run.done"]
+        assert [e["type"] for e in await say(http, "今天天气怎么样？", session="s3")] == ["topic.blocked", "run.done"]
+        assert (await say(http, "hello", session="s2"))[-1]["type"] == "run.done"

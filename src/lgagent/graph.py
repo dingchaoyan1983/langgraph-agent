@@ -1,9 +1,10 @@
 import asyncio
 import json
 import logging
+from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, MessagesState, StateGraph
@@ -17,10 +18,12 @@ from .events import (
     TASK_STARTED,
     TASK_TOOL_CALL,
     TASK_TOOL_RESULT,
+    TOPIC_BLOCKED,
     task_event,
 )
 from .subagent import build_subagent, subagent_thread
 from .tools import FORM, SUBAGENT, AskForm, Task, ToolKind, call_tool, kind_of_call, kind_of_result, with_kinds
+from .topics import classify, load_refusal, load_topics
 
 logger = logging.getLogger(__name__)
 
@@ -54,8 +57,27 @@ def _tool_message(call: dict, content: str, kind: ToolKind, *, error: bool = Fal
     }
 
 
-def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_timeout: float, tool_timeout: float):
+def build_graph(model: BaseChatModel, checkpointer, *, guard_model: BaseChatModel, root: Path | None, max_steps: int, subagent_timeout: float, tool_timeout: float):
     subagent = build_subagent(model, checkpointer, tool_timeout=tool_timeout)
+
+    async def guard(state: State, config: RunnableConfig):
+        message = state["messages"][-1]
+        # Marked either way: a message that never got this far is how `Engine.send` tells a failed check from a failed answer.
+        checked = message.model_copy(update={"additional_kwargs": {**message.additional_kwargs, "checked": True}})
+        topics = load_topics(root)
+        if topics is not None:
+            verdict = await classify(guard_model, topics, state["messages"], config["configurable"]["attachments"])
+            if not verdict.allowed:
+                refusal = load_refusal(root)
+                logger.info("topic blocked: session=%s user=%s reason=%s", config["configurable"]["thread_id"], state["user_id"], verdict.reason)
+                get_stream_writer()({"event": TOPIC_BLOCKED, "text": refusal})
+                return {"messages": [checked, AIMessage(refusal, additional_kwargs={"blocked": True})]}
+        return {"messages": [checked]}
+
+    def after_guard(state: State):
+        # Also asked by `Engine._drop_unchecked` after it removes the only message, when there is no last one.
+        last = state["messages"][-1] if state["messages"] else None
+        return END if last is not None and last.additional_kwargs.get("blocked") else "agent"
 
     async def agent(state: MessagesState, config: RunnableConfig):
         bound = model.bind_tools([AskForm, Task, *config["configurable"]["toolset"].tools])
@@ -126,11 +148,13 @@ def build_graph(model: BaseChatModel, checkpointer, *, max_steps: int, subagent_
         return _tool_message(call, json.dumps(reply["answer"], ensure_ascii=False), FORM)
 
     graph = StateGraph(State)
+    graph.add_node("guard", guard)
     graph.add_node("agent", agent)
     graph.add_node("tools", tools)
     graph.add_node("task", task)
     graph.add_node("ask_form", ask_form)
-    graph.add_edge(START, "agent")
+    graph.add_edge(START, "guard")
+    graph.add_conditional_edges("guard", after_guard, ["agent", END])
     graph.add_conditional_edges("agent", route, [*SEND_NODES, END])
     for node in SEND_NODES:
         graph.add_edge(node, "agent")

@@ -9,11 +9,12 @@ from langgraph.errors import GraphRecursionError
 from . import events
 from .catalog import McpStatus, UnknownServer
 from .engine import Engine, InvalidSessionId, InvalidUserId, NothingToResume, WrongUser
-from .events import MCP_NEEDS_AUTH, TASK_LIFECYCLE
+from .events import MCP_NEEDS_AUTH, TASK_LIFECYCLE, TOPIC_BLOCKED
 from .forms import FormField, InvalidAnswer
 from .mcp_oauth import AuthFailed
 from .mcp_pool import DEFAULT_REDIRECT_URI
-from .models import make_model
+from .models import make_guard_model, make_model
+from .topics import TopicCheckFailed
 
 DB_PATH = "sessions.db"
 ROOT = os.environ.get("LG_ROOT", "agent-data")
@@ -74,6 +75,8 @@ def render(mode: str, chunk, watch: bool = False) -> None:
     elif mode == "custom":
         if chunk["event"] == MCP_NEEDS_AUTH:
             print(f"\n! {chunk['server']} needs authorization: /auth {chunk['server']}")
+        elif chunk["event"] == TOPIC_BLOCKED:
+            print(f"\n{chunk['text']}")
         elif watch or chunk["event"] in TASK_LIFECYCLE:
             print(f"\n{describe(chunk)}")
     elif mode == "updates" and "agent" in chunk:
@@ -87,6 +90,8 @@ async def show(stream, watch: bool) -> None:
             render(mode, chunk, watch)
     except (TimeoutError, GraphRecursionError) as err:
         print(f"\n! run stopped: {type(err).__name__}")
+    except TopicCheckFailed:
+        print("\n! the topic check failed; send the message again")
     print()
 
 
@@ -118,6 +123,19 @@ async def authorize(engine: Engine, user_id: str, name: str) -> None:
         print(f"! {type(err).__name__}")
 
 
+async def topics(engine: Engine, user_id: str, text: str) -> None:
+    """What the topic restriction says about one sentence; nothing is written to any Session."""
+    if not text:
+        print("usage: /topics <a sentence to check>")
+        return
+    try:
+        verdict = await engine.check_topic(text, user_id=user_id)
+    except TopicCheckFailed as err:
+        print(f"! the topic check failed: {err}")
+        return
+    print("no topic restriction is configured" if verdict is None else f"{'allowed' if verdict.allowed else 'blocked'}: {verdict.reason}")
+
+
 async def trace(engine: Engine, session_id: str, user_id: str, subagent_id: str) -> None:
     messages = await engine.subagent_messages(session_id, subagent_id, user_id=user_id)
     if not messages:
@@ -128,7 +146,7 @@ async def trace(engine: Engine, session_id: str, user_id: str, subagent_id: str)
 
 async def main(session_id: str, user_id: str) -> None:
     watch = False
-    async with Engine.open(DB_PATH, make_model(), root=ROOT, oauth_redirect_uri=REDIRECT_URI) as engine:
+    async with Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), root=ROOT, oauth_redirect_uri=REDIRECT_URI) as engine:
         try:
             if await engine.interrupted(session_id, user_id=user_id):
                 print("! The last run was interrupted. /resume continues it; sending a message abandons it.")
@@ -151,6 +169,8 @@ async def main(session_id: str, user_id: str) -> None:
                     print(format_status(await engine.mcp_status(user_id)))
                 elif command == "/trace":
                     await trace(engine, session_id, user_id, arg.strip())
+                elif command == "/topics":
+                    await topics(engine, user_id, arg.strip())
                 elif command == "/resume":
                     try:
                         await show(engine.resume(session_id, user_id=user_id), watch)

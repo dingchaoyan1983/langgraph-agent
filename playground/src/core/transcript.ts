@@ -19,7 +19,7 @@ export type ToolCall = {
   form?: FormState;
 } & KindInfo;
 
-export type Block = { type: "text"; text: string } | { type: "tool"; call: ToolCall };
+export type Block = { type: "text"; text: string; blocked?: true } | { type: "tool"; call: ToolCall };
 export type UserTurn = { type: "user"; text: string; attachments: AttachmentRef[] };
 export type AssistantTurn = {
   type: "assistant";
@@ -66,7 +66,7 @@ export function fromHistory(history: History): Turn[] {
     } else if (message.role === "assistant") {
       let turn = turns[turns.length - 1];
       if (turn?.type !== "assistant") turns.push((turn = blank()));
-      if (message.text) turn.blocks.push({ type: "text", text: message.text });
+      if (message.text) turn.blocks.push({ type: "text", text: message.text, ...(message.blocked ? { blocked: true as const } : {}) });
       for (const call of message.tool_calls) {
         turn.blocks.push({ type: "tool", call: { id: call.id, name: call.name, args: call.args, status: "running", ...kindOf(call) } });
       }
@@ -95,6 +95,9 @@ function apply(turn: AssistantTurn, event: WireEvent): void {
     delete turn.end;
   }
   switch (event.type) {
+    case "topic.blocked":
+      turn.blocks.push({ type: "text", text: d.text, blocked: true });
+      break;
     case "text.delta": {
       const tail = turn.blocks[turn.blocks.length - 1];
       if (tail?.type === "text") tail.text += d.text;
@@ -199,3 +202,6 @@ export function markForm(turns: Turn[], callId: string, state: "answered" | "can
   if (call?.form) call.form.state = state;
   return copy;
 }
+
+/** What to tell the user about a Run that ended in an error. */
+export const errorText = (error?: string): string => (error === "TopicCheckFailed" ? "话题检查失败，请重发" : `出错：${error}`);

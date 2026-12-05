@@ -8,6 +8,7 @@ No model key is needed. Type one of these in the playground:
     form      asks a question the page has to answer
     whoami    calls the tool of the OAuth MCP server `demo` (after you have authorized it)
     slow      takes 30 seconds, so there is time to press Stop
+    weather   is outside the demo's topics: it is blocked (the page shows the 已拦截 badge); so is 天气
 anything else is echoed, with a note on the files that came along. The MCP server `demo` needs authorization.
 """
 
@@ -83,6 +84,16 @@ def make_model() -> FakeModel:
     return DemoModel(respond=respond)
 
 
+def make_guard() -> FakeModel:
+    """Judges by keyword: a message that mentions the weather is outside the demo's topics."""
+
+    def respond(messages):
+        asked = "".join(b["text"] for b in messages[1].content if b["type"] == "text").split("<message>")[-1].lower()
+        return ai(json.dumps({"allowed": not any(word in asked for word in ("weather", "天气")), "reason": "the weather is not a demo topic"}))
+
+    return FakeModel(respond=respond)
+
+
 def make_root(folder: Path, oauth_url: str | None = None) -> Path:
     """Skills and MCP servers for everybody: a Skill, a stdio MCP server, and (given its address) one that needs OAuth."""
     skill = folder / "global" / "skills" / "antd"
@@ -98,8 +109,9 @@ def make_root(folder: Path, oauth_url: str | None = None) -> Path:
 async def serve(port: int) -> None:
     with tempfile.TemporaryDirectory() as tmp, run_oauth_server() as oauth_url:
         root = make_root(Path(tmp) / "agent-data", oauth_url)
+        (root / "global" / "topics.md").write_text("Anything except the weather.", encoding="utf-8")
         redirect = f"http://127.0.0.1:{port}/oauth/callback"
-        async with Engine.open(str(Path(tmp) / "demo.db"), make_model(), root=root, allow_private_urls=True, oauth_redirect_uri=redirect) as engine:
+        async with Engine.open(str(Path(tmp) / "demo.db"), make_model(), guard_model=make_guard(), root=root, allow_private_urls=True, oauth_redirect_uri=redirect) as engine:
             config = uvicorn.Config(create_app(engine), host="127.0.0.1", port=port, log_level="warning")
             print(f"demo engine on http://127.0.0.1:{port}  (point the playground at it: LGAGENT_URL=http://127.0.0.1:{port})", flush=True)
             await uvicorn.Server(config).serve()

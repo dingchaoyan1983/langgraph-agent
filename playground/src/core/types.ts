@@ -19,7 +19,7 @@ export type FormSpec = { form_id: string; fields: FormField[] };
 export type HistoryCall = { id: string; name: string; args: Record<string, unknown> } & KindInfo;
 export type HistoryMessage =
   | { role: "user"; text: string; attachments?: AttachmentRef[] }
-  | { role: "assistant"; text: string; tool_calls: HistoryCall[] }
+  | { role: "assistant"; text: string; tool_calls: HistoryCall[]; blocked?: boolean }
   | ({ role: "tool"; id: string; name: string; content: string; status: "success" | "error" } & KindInfo);
 export type History = { messages: HistoryMessage[]; form: FormSpec | null; interrupted: boolean };
 

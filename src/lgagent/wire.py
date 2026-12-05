@@ -28,6 +28,8 @@ def failed(err: Exception) -> dict:
 def _update(node: str, update) -> list[dict]:
     if node == "__interrupt__":
         return [event("form.requested", **i.value) for i in update]
+    if node == "guard":
+        return []  # a refusal reaches clients as topic.blocked; its update holds no tool call or result
     messages = update["messages"]
     if node == "agent":
         last = messages[-1]
@@ -62,6 +64,6 @@ def message_json(message: BaseMessage) -> dict:
         return {"role": "user", "text": message.text, **({"attachments": files} if files else {})}
     if isinstance(message, AIMessage):
         calls = [{"id": c["id"], "name": c["name"], "args": c["args"], **kind_of_call(message, c)} for c in message.tool_calls]
-        return {"role": "assistant", "text": message.text, "tool_calls": calls}
+        return {"role": "assistant", "text": message.text, "tool_calls": calls, **({"blocked": True} if message.additional_kwargs.get("blocked") else {})}
     # A Session holds nothing but these three kinds.
     return {"role": "tool", "id": message.tool_call_id, "name": message.name, "content": message.text, "status": message.status, **kind_of_result(message)}

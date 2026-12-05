@@ -374,6 +374,11 @@ main header h2 {
   color: #991b1b;
 }
 
+.blocked-badge {
+  background: #fef3c7;
+  color: #92400e;
+}
+
 .status {
   font-size: 12px;
   color: var(--muted);

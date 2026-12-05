@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../useChat.ts";
-import { fromHistory, type AssistantTurn, type Block, type ToolCall, type Turn } from "../core/transcript.ts";
+import { errorText, fromHistory, type AssistantTurn, type Block, type ToolCall, type Turn } from "../core/transcript.ts";
 import { AttachmentChips } from "./Attachments.tsx";
 import { FormCard } from "./FormCard.tsx";
 import { KindBadge } from "./KindBadge.tsx";
@@ -128,7 +128,17 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
 }
 
 function BlockView({ block, actions }: { block: Block; actions: Actions | null }) {
-  return block.type === "text" ? <div className="text">{block.text}</div> : <ToolCard call={block.call} actions={actions} />;
+  if (block.type === "tool") return <ToolCard call={block.call} actions={actions} />;
+  return (
+    <div className="text">
+      {block.blocked && (
+        <>
+          <span className="badge blocked-badge">已拦截</span>{" "}
+        </>
+      )}
+      {block.text}
+    </div>
+  );
 }
 
 function AssistantView({ turn, live, actions }: { turn: AssistantTurn; live: boolean; actions: Actions }) {
@@ -148,7 +158,7 @@ function AssistantView({ turn, live, actions }: { turn: AssistantTurn; live: boo
       ))}
       {live && !turn.end && <i className="spinner" aria-label="正在生成" />}
       {turn.end === "interrupted" && <p className="muted">（已停止）</p>}
-      {turn.end === "error" && <p role="alert">（出错：{turn.error}）</p>}
+      {turn.end === "error" && <p role="alert">（{errorText(turn.error)}）</p>}
     </div>
   );
 }

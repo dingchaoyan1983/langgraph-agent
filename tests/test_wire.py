@@ -32,6 +32,16 @@ def test_a_final_answer_has_no_tool_call_events():
     assert to_events("updates", {"agent": {"messages": [AIMessage(content="done")]}}) == []
 
 
+def test_a_refusal_is_marked_blocked_in_the_history():
+    assert message_json(AIMessage("no", additional_kwargs={"blocked": True})) == {"role": "assistant", "text": "no", "tool_calls": [], "blocked": True}
+    assert "blocked" not in message_json(AIMessage("yes"))
+
+
+def test_the_guard_nodes_updates_say_nothing():
+    update = {"guard": {"messages": [HumanMessage("hi", additional_kwargs={"checked": True}), AIMessage("no", additional_kwargs={"blocked": True})]}}
+    assert to_events("updates", update) == []
+
+
 @pytest.mark.parametrize("node", ["tools", "task", "ask_form"])
 def test_tool_results_become_events(node):
     update = {node: {"messages": [ToolMessage("5", tool_call_id="c1", name="add", status="error")]}}

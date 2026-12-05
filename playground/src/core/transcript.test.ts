@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, fromHistory, leftUnanswered, markForm, pendingForm, type AssistantTurn, type Turn } from "./transcript.ts";
+import { applyEvent, errorText, fromHistory, leftUnanswered, markForm, pendingForm, type AssistantTurn, type Turn } from "./transcript.ts";
 import type { History, HistoryMessage, WireEvent } from "./types.ts";
 
 const ev = (type: string, data: Record<string, unknown> = {}): WireEvent => ({ type, data });
@@ -223,5 +223,37 @@ describe("markForm", () => {
     const turns = run([ev("tool.call", { id: "f1", name: "AskForm", args: {}, kind: "form" }), ev("form.requested", { form_id: "f1", fields: FIELDS })]);
     expect(pendingForm(markForm(turns, "f1", "answered"))).toBeUndefined();
     expect(((last(markForm(turns, "f1", "cancelled")).blocks[0] as any).call.form as any).state).toBe("cancelled");
+  });
+});
+
+describe("a blocked message", () => {
+  const asked: Turn[] = [{ type: "user", text: "will it rain?", attachments: [] }];
+
+  it("shows the refusal from the event as a marked text block", () => {
+    const turns = run([ev("topic.blocked", { text: "Only cloud, please." }), ev("run.done")], asked);
+    expect(last(turns).blocks).toEqual([{ type: "text", text: "Only cloud, please.", blocked: true }]);
+    expect(last(turns).end).toBe("done");
+  });
+
+  it("marks the refusal of a stored conversation the same way, and leaves an ordinary reply alone", () => {
+    const turns = fromHistory(
+      history([
+        { role: "user", text: "will it rain?" },
+        { role: "assistant", text: "Only cloud, please.", tool_calls: [], blocked: true },
+        { role: "user", text: "resize my ECS" },
+        { role: "assistant", text: "Done.", tool_calls: [] },
+      ]),
+    );
+    expect(turns.filter((t): t is AssistantTurn => t.type === "assistant").map((t) => t.blocks)).toEqual([
+      [{ type: "text", text: "Only cloud, please.", blocked: true }],
+      [{ type: "text", text: "Done." }],
+    ]);
+  });
+});
+
+describe("errorText", () => {
+  it("asks the user to send again when the topic check failed, and names any other error", () => {
+    expect(errorText("TopicCheckFailed")).toBe("话题检查失败，请重发");
+    expect(errorText("TimeoutError")).toBe("出错：TimeoutError");
   });
 });

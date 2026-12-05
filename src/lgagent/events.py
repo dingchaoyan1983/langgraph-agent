@@ -15,6 +15,9 @@ TASK_LIFECYCLE = {TASK_STARTED, TASK_FINISHED, TASK_FAILED, TASK_STOPPED}
 # An MCP server the user must authorize before the Run can use its tools: {"event": MCP_NEEDS_AUTH, "server": name}.
 MCP_NEEDS_AUTH = "mcp.needs_auth"
 
+# A message outside the topic restriction was refused: {"event": TOPIC_BLOCKED, "text": the refusal}.
+TOPIC_BLOCKED = "topic.blocked"
+
 
 class TaskEvent(TypedDict, total=False):
     event: str

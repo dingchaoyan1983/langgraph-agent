@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
@@ -33,6 +33,7 @@ from .mcp_pool import DEFAULT_REDIRECT_URI, McpPool
 from .sessions import SessionPage, SessionStore, make_title
 from .subagent import subagent_thread
 from .tools import TOOL_TIMEOUT, kind_of_call
+from .topics import Verdict, classify, load_topics
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,8 @@ class Engine:
         run_timeout: float,
         max_attachments: int,
         max_attachment_bytes: int,
+        guard_model: BaseChatModel,
+        root: Path | None,
     ):
         self._graph = graph
         self._saver = saver
@@ -151,6 +154,8 @@ class Engine:
         self.max_attachment_bytes = max_attachment_bytes
         self._max_steps = max_steps
         self._run_timeout = run_timeout
+        self._guard_model = guard_model
+        self._root = root
         # shortcut: in-process registry, valid for a single process; use a shared lock if the engine is ever scaled out.
         self._runs: dict[str, _Run] = {}
 
@@ -170,9 +175,19 @@ class Engine:
         tool_timeout: float = TOOL_TIMEOUT,
         max_attachments: int = 5,
         max_attachment_bytes: int = 5 * 1024 * 1024,
+        guard_model: BaseChatModel | None = None,
     ) -> AsyncIterator["Engine"]:
+        root_path = Path(root) if root else None
         async with AsyncSqliteSaver.from_conn_string(db_path) as saver:
-            graph = build_graph(model, saver, max_steps=max_steps, subagent_timeout=subagent_timeout, tool_timeout=tool_timeout)
+            graph = build_graph(
+                model,
+                saver,
+                guard_model=guard_model or model,
+                root=root_path,
+                max_steps=max_steps,
+                subagent_timeout=subagent_timeout,
+                tool_timeout=tool_timeout,
+            )
             credentials = CredentialStore(saver.conn, saver.lock)
             await credentials.setup()
             sessions = SessionStore(saver.conn, saver.lock)
@@ -180,8 +195,8 @@ class Engine:
             attachments = AttachmentStore(saver.conn, saver.lock)
             await attachments.setup()
             pool = McpPool(allow_private_urls=allow_private_urls, credentials=credentials, redirect_uri=oauth_redirect_uri)
-            catalog = Catalog(Path(root) if root else None, pool, credentials)
-            engine = cls(graph, saver, catalog, sessions, attachments, max_steps, run_timeout, max_attachments, max_attachment_bytes)
+            catalog = Catalog(root_path, pool, credentials)
+            engine = cls(graph, saver, catalog, sessions, attachments, max_steps, run_timeout, max_attachments, max_attachment_bytes, guard_model or model, root_path)
             try:
                 await engine._backfill()
                 yield engine
@@ -344,6 +359,14 @@ class Engine:
             raise AttachmentNotFound(attachment_id)
         return stored
 
+    async def check_topic(self, text: str, *, user_id: str) -> Verdict | None:
+        """What the topic check would say about a message, with no Session or Run involved; None when no topic restriction is configured. A check that cannot be made raises `TopicCheckFailed`."""
+        self._require_valid_id(user_id)
+        topics = load_topics(self._root)
+        if topics is None:
+            return None
+        return await classify(self._guard_model, topics, [HumanMessage(text)], self._attachments)
+
     async def mcp_status(self, user_id: str) -> list[McpStatus]:
         """The MCP servers the user can use and how each stands."""
         self._require_valid_id(user_id)
@@ -382,6 +405,13 @@ class Engine:
             ]
             await self._graph.aupdate_state(self._config(session_id), {"messages": notes}, as_node="tools")
 
+    async def _drop_unchecked(self, session_id: str) -> None:
+        """A message that never got through the topic check (the check failed or was cut off) would be kept twice once the user sends it again."""
+        messages = await self._messages(session_id)
+        last = messages[-1] if messages else None
+        if isinstance(last, HumanMessage) and not last.additional_kwargs.get("checked"):
+            await self._graph.aupdate_state(self._config(session_id), {"messages": [RemoveMessage(id=last.id)]}, as_node="guard")
+
     async def subscribe(self, session_id: str, *, user_id: str) -> AsyncIterator[tuple]:
         """Follow the Session's in-flight Run from its start; yields nothing when no Run is in flight."""
         await self._check_user(session_id, user_id)
@@ -403,6 +433,7 @@ class Engine:
             if await self._pending_form(session_id):
                 raise FormPending(session_id)
             await self._abandon(session_id)
+            await self._drop_unchecked(session_id)
             refs = [reference(await self._attachments.add(session_id, name, mime, data), name, mime, len(data)) for name, mime, data in checked]
             message = HumanMessage(text, additional_kwargs={"attachments": refs} if refs else {})
             return {"messages": [message], "user_id": user_id}

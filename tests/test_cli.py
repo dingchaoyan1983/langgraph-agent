@@ -6,9 +6,10 @@ from langgraph.errors import GraphRecursionError
 from fakes import FakeModel, ai
 from lgagent import cli
 from lgagent.catalog import McpStatus
-from lgagent.cli import authorize, describe, format_status, parse_args, parse_value, render, show
+from lgagent.cli import authorize, describe, format_status, parse_args, parse_value, render, show, topics
 from lgagent.engine import Engine
 from lgagent.forms import FormField
+from lgagent.topics import TopicCheckFailed
 from oauth_helpers import approve
 
 
@@ -68,6 +69,42 @@ def test_parses_the_session_and_the_user(argv, expected):
 def test_the_needs_auth_event_is_always_shown(capsys):
     render("custom", {"event": "mcp.needs_auth", "server": "demo"}, watch=False)
     assert "! demo needs authorization: /auth demo" in capsys.readouterr().out
+
+
+def test_a_refusal_is_printed_whatever_watch_says(capsys):
+    render("custom", {"event": "topic.blocked", "text": "Only cloud, please."}, watch=True)
+    assert "Only cloud, please." in capsys.readouterr().out
+
+
+async def test_show_tells_the_user_to_send_again_when_the_check_failed(capsys):
+    async def stream():
+        raise TopicCheckFailed("down")
+        yield
+
+    await show(stream(), watch=False)
+    assert "send the message again" in capsys.readouterr().out
+
+
+def engine_with_topics(tmp_path, allowed, topics_text="Cloud questions."):
+    (tmp_path / "global").mkdir()
+    if topics_text is not None:
+        (tmp_path / "global" / "topics.md").write_text(topics_text, encoding="utf-8")
+    guard = FakeModel(respond=lambda m: ai(json.dumps({"allowed": allowed, "reason": "because"})))
+    return Engine.open(str(tmp_path / "s.db"), FakeModel(respond=lambda m: ai("x")), guard_model=guard, root=tmp_path)
+
+
+async def test_the_topics_command_prints_the_verdict(tmp_path, capsys):
+    async with engine_with_topics(tmp_path, False) as engine:
+        await topics(engine, "alice", "will it rain?")
+    assert "blocked: because" in capsys.readouterr().out
+
+
+async def test_the_topics_command_says_when_nothing_is_configured_and_when_it_has_no_sentence(tmp_path, capsys):
+    async with engine_with_topics(tmp_path, True, None) as engine:
+        await topics(engine, "alice", "hi")
+        await topics(engine, "alice", "")
+    out = capsys.readouterr().out
+    assert "no topic restriction is configured" in out and "usage: /topics" in out
 
 
 def test_formats_the_status_of_each_server():

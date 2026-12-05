@@ -33,7 +33,7 @@ from .engine import (
 )
 from .forms import InvalidAnswer
 from .mcp_oauth import AuthFailed
-from .models import make_model
+from .models import make_guard_model, make_model
 from .sessions import InvalidCursor
 from .wire import done, failed, interrupted, message_json, session_json, to_events
 
@@ -365,7 +365,7 @@ class Server(uvicorn.Server):
 
 
 async def serve(args: argparse.Namespace) -> None:
-    async with Engine.open(DB_PATH, make_model(), root=ROOT, oauth_redirect_uri=f"{args.public_url}/oauth/callback") as engine:
+    async with Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), root=ROOT, oauth_redirect_uri=f"{args.public_url}/oauth/callback") as engine:
         # Open streams must not hold the shutdown: the Runs behind them go on without a subscriber anyway.
         config = uvicorn.Config(create_app(engine), host=args.host, port=args.port, timeout_graceful_shutdown=5)
         await Server(config).serve()
