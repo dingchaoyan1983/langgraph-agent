@@ -207,6 +207,22 @@ code {
   gap: 4px;
 }
 
+.mcp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.mcp-form textarea {
+  font: inherit;
+  resize: vertical;
+}
+
+.mcp-form [role="alert"] {
+  color: var(--danger);
+}
+
 main {
   display: flex;
   flex: 1;

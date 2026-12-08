@@ -17,8 +17,8 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from .attachments import Attachment, AttachmentNotFound, InvalidAttachment
-from .catalog import UnknownServer
-from .cli import DB_PATH, ROOT, allow_private_urls
+from .catalog import InvalidServer, NoPersonalServer, UnknownServer
+from .cli import DB_PATH, ROOT
 from .engine import (
     Engine,
     FormPending,
@@ -32,6 +32,7 @@ from .engine import (
     WrongUser,
 )
 from .forms import InvalidAnswer
+from .mcp_config import ServerExists
 from .mcp_oauth import AuthFailed
 from .models import make_guard_model, make_model
 from .sessions import InvalidCursor
@@ -64,6 +65,9 @@ _REFUSALS: dict[type[Exception], tuple[int, str | None]] = {
     SessionNotFound: (404, "not found"),
     InvalidCursor: (400, "invalid cursor"),
     UnknownServer: (404, "no such OAuth server"),
+    InvalidServer: (400, None),  # its text is ours
+    ServerExists: (409, "a server of that name exists already"),
+    NoPersonalServer: (404, "no such personal server"),
     AuthFailed: (400, None),  # its text is ours, never the server's
 }
 
@@ -297,6 +301,20 @@ def create_app(engine: Engine) -> Starlette:
         return JSONResponse({"servers": [asdict(s) for s in await engine.mcp_status(user_id)]})
 
     @_guarded
+    async def mcp_add(request: Request, user_id: str) -> Response:
+        body = await _json_body(request, SMALL_BODY)
+        name = body.get("name")
+        if not isinstance(name, str):
+            raise BadRequest("name must be a string")
+        added = await engine.mcp_add(user_id, name, url=body.get("url"), headers=body.get("headers"), oauth=body.get("oauth"))
+        return JSONResponse(asdict(added), status_code=201)
+
+    @_guarded
+    async def mcp_remove(request: Request, user_id: str) -> Response:
+        await engine.mcp_remove(user_id, request.path_params["name"])
+        return Response(status_code=204)
+
+    @_guarded
     async def authorize(request: Request, user_id: str) -> Response:
         return JSONResponse({"url": await engine.mcp_authorize(user_id, request.path_params["name"])})
 
@@ -337,6 +355,8 @@ def create_app(engine: Engine) -> Starlette:
             Route("/sessions/{session_id}/form/cancel", cancel_form, methods=["POST"]),
             Route("/sessions/{session_id}/events", follow, methods=["GET"]),
             Route("/mcp", mcp_list, methods=["GET"]),
+            Route("/mcp", mcp_add, methods=["POST"]),
+            Route("/mcp/{name}", mcp_remove, methods=["DELETE"]),
             Route("/mcp/{name}/authorize", authorize, methods=["POST"]),
             Route("/mcp/{name}/authorize", cancel_authorization, methods=["DELETE"]),
             Route("/mcp/{name}/authorize/complete", complete, methods=["POST"]),
@@ -365,7 +385,7 @@ class Server(uvicorn.Server):
 
 
 async def serve(args: argparse.Namespace) -> None:
-    async with Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), root=ROOT, allow_private_urls=allow_private_urls(), oauth_redirect_uri=f"{args.public_url}/oauth/callback") as engine:
+    async with Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=f"{args.public_url}/oauth/callback") as engine:
         # Open streams must not hold the shutdown: the Runs behind them go on without a subscriber anyway.
         config = uvicorn.Config(create_app(engine), host=args.host, port=args.port, timeout_graceful_shutdown=5)
         await Server(config).serve()

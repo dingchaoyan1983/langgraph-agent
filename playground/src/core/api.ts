@@ -1,5 +1,5 @@
 import { parseSse } from "./sse.ts";
-import type { History, McpServer, OutgoingAttachment, SessionPage, WireEvent } from "./types.ts";
+import type { History, McpServer, NewMcpServer, OutgoingAttachment, SessionPage, WireEvent } from "./types.ts";
 
 export class HttpError extends Error {
   constructor(
@@ -125,5 +125,13 @@ export class Api {
 
   async mcpCancel(name: string): Promise<void> {
     await this.request(`/mcp/${encodeURIComponent(name)}/authorize`, { method: "DELETE" });
+  }
+
+  async mcpAdd(server: NewMcpServer): Promise<void> {
+    await this.request("/mcp", { method: "POST", body: server });
+  }
+
+  async mcpRemove(name: string): Promise<void> {
+    await this.request(`/mcp/${encodeURIComponent(name)}`, { method: "DELETE" });
   }
 }

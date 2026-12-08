@@ -290,6 +290,19 @@ class McpPool:
         if entry:
             await entry[1].close()
 
+    async def check(self, url: str) -> None:
+        """Raises `RejectedUrl` when a personal server may not be called at this URL."""
+        await check_url(url, allow_private=self._allow_private_urls)
+
+    async def forget(self, user_id: str, name: str) -> None:
+        """For a server that is gone: ends its pending authorization, closes the user's connections to it and drops what is remembered about their failures."""
+        await self.cancel(user_id, name)
+        keys = [k for k in [*self._connections, *self._failed] if k[:2] == (user_id, name)]
+        stale = [c for k in keys if (c := self._connections.pop(k, None))]
+        for key in keys:
+            self._failed.pop(key, None)
+        await asyncio.gather(*(c.close() for c in stale))
+
     async def close(self) -> None:
         connections = [*self._connections.values(), *(entry[1] for entry in self._attempts.values())]
         self._connections.clear()

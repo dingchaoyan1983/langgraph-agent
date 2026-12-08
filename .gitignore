@@ -1,4 +1,5 @@
 .venv/
+.env
 __pycache__/
 .pytest_cache/
 *.db
@@ -7,3 +8,4 @@ __pycache__/
 node_modules/
 dist/
 .playwright-mcp/
+.agent-data

@@ -2,15 +2,24 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .events import MCP_NEEDS_AUTH
-from .mcp_config import McpServer, load_servers
+from .mcp_config import McpServer, RejectedUrl, add_server, load_servers, personal_server, remove_server
 from .mcp_credentials import CredentialStore
 from .mcp_pool import McpPool
 from .skills import load_skills, skill_tool
 from .tools import TOOLS, AskForm, Task, Toolset
+from .workspace import WORKSPACE_DIR, load_allowlist, workspace_tools
 
 
 class UnknownServer(Exception):
     """No MCP server of that name that the user can authorize."""
+
+
+class InvalidServer(Exception):
+    """A personal MCP server that cannot be added. Its text is ours, so it is safe to show."""
+
+
+class NoPersonalServer(Exception):
+    """The user has no personal MCP server of that name."""
 
 
 @dataclass(frozen=True)
@@ -49,6 +58,8 @@ class Catalog:
         notices = []
         if self._root:
             everyone, mine = self._root / "global", self._personal_dir(user_id)
+            if mine:
+                tools += workspace_tools(mine / WORKSPACE_DIR, load_allowlist(everyone / "shell.json"))
             skills = load_skills(everyone / "skills", *([mine / "skills"] if mine else []))
             if skills:
                 tools.append(skill_tool(skills))
@@ -71,6 +82,43 @@ class Catalog:
             )
             for s in self._servers(user_id)
         ]
+
+    def _personal_file(self, user_id: str) -> Path:
+        mine = self._personal_dir(user_id) if self._root else None
+        if mine is None:
+            raise InvalidServer("this user cannot have personal MCP servers")
+        return mine / "mcp.json"
+
+    async def add(self, user_id: str, name: str, *, url, headers=None, oauth=None) -> McpStatus:
+        path = self._personal_file(user_id)
+        entry = {k: v for k, v in {"transport": "streamable_http", "url": url, "headers": headers, "oauth": oauth}.items() if v is not None and v is not False}
+        try:
+            server = personal_server(name, entry)
+        except ValueError as err:
+            raise InvalidServer(str(err)) from None
+        try:
+            await self._pool.check(server.url)
+        except RejectedUrl as err:
+            raise InvalidServer(str(err)) from None
+        except (OSError, UnicodeError):  # the address did not resolve; the library's own text is not ours to show
+            raise InvalidServer("the server address could not be resolved") from None
+        try:
+            add_server(self._root / "global" / "mcp.json", path, name, entry)
+        except ValueError as err:
+            raise InvalidServer(str(err)) from None
+        return next(s for s in await self.status(user_id) if s.name == name)
+
+    async def remove(self, user_id: str, name: str) -> None:
+        server = next((s for s in self._servers(user_id) if s.name == name and s.personal), None)
+        if server is None:
+            raise NoPersonalServer(name)
+        try:
+            remove_server(self._personal_file(user_id), name)
+        except ValueError as err:
+            raise InvalidServer(str(err)) from None
+        await self._pool.forget(user_id, name)
+        # Only this server's: a global one of the same name, which this one overrode, keeps the user's authorization.
+        await self._credentials.delete(user_id, name, server.url)
 
     def authorizable(self, user_id: str, name: str) -> McpServer:
         server = next((s for s in self._servers(user_id) if s.name == name and s.oauth is not None), None)

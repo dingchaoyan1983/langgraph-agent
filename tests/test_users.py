@@ -180,3 +180,66 @@ async def test_a_user_id_that_differs_only_in_case_does_not_reach_another_users_
         assert await answer(engine, "alice", "s1") == "success:alice body"
         # On a case-insensitive filesystem users/ALICE is the folder users/alice.
         assert await answer(engine, "ALICE", "s2") == "error:Unknown tool: Skill"
+
+
+FILE_TOOLS = {"read_file", "write_file", "edit_file", "list_dir", "glob", "grep"}
+
+
+def write_allowlist(root, names):
+    (root / "global").mkdir(parents=True, exist_ok=True)
+    (root / "global" / "shell.json").write_text(json.dumps({"allowlist": names}), encoding="utf-8")
+
+
+async def test_with_a_root_the_model_gets_the_file_tools_and_only_an_allowed_shell(db, root):
+    model = FakeModel(respond=lambda m: ai("hi"))
+    async with Engine.open(db, model, root=root) as engine:
+        await drain(engine.send("s1", "hi", user_id="alice"))
+    assert FILE_TOOLS <= set(model.bound[0]) and "run_shell" not in model.bound[0]
+    assert (root / "users" / "alice" / "workspace").is_dir()
+
+    write_allowlist(root, ["git"])
+    async with Engine.open(db, model, root=root) as engine:
+        await drain(engine.send("s2", "hi", user_id="alice"))
+    assert FILE_TOOLS | {"run_shell"} <= set(model.bound[-1])
+
+
+async def test_each_user_has_their_own_workspace(db, root):
+    async with Engine.open(db, calling("write_file", {"path": "notes.txt", "content": "alice's"}), root=root) as engine:
+        assert (await answer(engine, "alice", "s1")).startswith("success:Created notes.txt")
+    async with Engine.open(db, calling("read_file", {"path": "notes.txt"}), root=root) as engine:
+        assert await answer(engine, "alice", "s2") == "success:     1\talice's"
+        assert await answer(engine, "bob", "s3") == "error:Tool failed: No such file: notes.txt"
+
+
+async def test_a_workspace_outlives_the_session_that_wrote_it(db, root):
+    async with Engine.open(db, calling("write_file", {"path": "a.txt", "content": "kept"}), root=root) as engine:
+        await answer(engine, "alice", "s1")
+        await engine.delete_session("s1", user_id="alice")
+    assert (root / "users" / "alice" / "workspace" / "a.txt").read_text(encoding="utf-8") == "kept"
+
+
+async def test_a_subagent_can_use_the_users_workspace(db, root):
+    folder = root / "users" / "alice" / "workspace"
+    folder.mkdir(parents=True)
+    (folder / "a.txt").write_text("from disk", encoding="utf-8")
+
+    def respond(messages):
+        if is_subagent(messages):
+            if isinstance(messages[-1], ToolMessage):
+                return ai(f"sub:{messages[-1].content}")
+            return calls(("s1", "read_file", {"path": "a.txt"}))
+        if isinstance(messages[-1], ToolMessage):
+            return ai(messages[-1].content)
+        return calls(("t1", "Task", {"description": "x", "prompt": "p"}))
+
+    async with Engine.open(db, FakeModel(respond=respond), root=root) as engine:
+        assert await answer(engine, "alice", "s1") == "sub:     1\tfrom disk"
+
+
+async def test_a_user_id_that_differs_only_in_case_gets_no_workspace(db, root):
+    (root / "users" / "alice" / "workspace").mkdir(parents=True)
+    if not (root / "users" / "ALICE").exists():
+        pytest.skip("the filesystem is case-sensitive")
+    async with Engine.open(db, calling("read_file", {"path": "a.txt"}), root=root) as engine:
+        # On a case-insensitive filesystem users/ALICE is the folder users/alice.
+        assert await answer(engine, "ALICE", "s1") == "error:Unknown tool: read_file"

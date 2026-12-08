@@ -29,6 +29,14 @@ export type SessionPage = { sessions: SessionInfo[]; next_cursor: string | null 
 export type McpStatusName = "connected" | "idle" | "needs_auth" | "failed";
 export type McpServer = { name: string; personal: boolean; oauth: boolean; status: McpStatusName };
 
+/** What the engine needs to add a personal MCP server. */
+export type NewMcpServer = {
+  name: string;
+  url: string;
+  headers?: Record<string, string>;
+  oauth?: true | { scope?: string; client_id?: string; client_secret?: string };
+};
+
 export type OutgoingAttachment = { name: string; data: string };
 
 /** One frame of an SSE stream: `{"type": ..., "data": {...}}`. */

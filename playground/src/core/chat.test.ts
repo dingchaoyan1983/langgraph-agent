@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "./api.ts";
 import { Chat, type ApiLike } from "./chat.ts";
 import type { AssistantTurn } from "./transcript.ts";
-import type { History, McpServer, SessionInfo, WireEvent } from "./types.ts";
+import type { History, McpServer, NewMcpServer, SessionInfo, WireEvent } from "./types.ts";
 
 const ev = (type: string, data: Record<string, unknown> = {}): WireEvent => ({ type, data });
 const session = (id: string, over: Partial<SessionInfo> = {}): SessionInfo => ({ id, title: id, created_at: "2026-01-01T00:00:00+00:00", updated_at: "2026-01-01T00:00:00+00:00", running: false, ...over });
@@ -30,6 +30,8 @@ function fakeApi(over: Partial<Record<keyof ApiLike, unknown>> = {}) {
     mcpAuthorize: vi.fn(async (): Promise<string | null> => "https://auth.example/x"),
     mcpComplete: vi.fn(async () => {}),
     mcpCancel: vi.fn(async () => {}),
+    mcpAdd: vi.fn(async (_server: NewMcpServer) => {}),
+    mcpRemove: vi.fn(async (_name: string) => {}),
   };
   return { ...base, ...over } as typeof base;
 }
@@ -555,6 +557,49 @@ describe("Chat MCP authorization", () => {
     expect(chat.getState().error).toBe("no such OAuth server");
     await chat.cancelAuth("demo");
     expect(api.mcpCancel).toHaveBeenCalledWith("demo");
+  });
+});
+
+describe("Chat MCP management", () => {
+  const web = { name: "web", url: "https://example.com/mcp" };
+
+  it("adds a server and shows the new list", async () => {
+    const lists: McpServer[][] = [[], [{ name: "web", personal: true, oauth: false, status: "idle" }]];
+    const api = fakeApi({ mcpList: vi.fn(async () => lists.shift() ?? []) });
+    const chat = chatOf(api);
+    await chat.refreshMcp();
+    expect(await chat.addMcp(web)).toBe(true);
+    expect(api.mcpAdd).toHaveBeenCalledWith(web);
+    expect(chat.getState().mcp.map((m) => m.name)).toEqual(["web"]);
+  });
+
+  it("reports why a server was refused and says it was not added", async () => {
+    const api = fakeApi({ mcpAdd: vi.fn(async () => { throw new HttpError(409, "a server of that name exists already"); }) });
+    const chat = chatOf(api);
+    expect(await chat.addMcp(web)).toBe(false);
+    expect(chat.getState().error).toBe("a server of that name exists already");
+    expect(api.mcpList).not.toHaveBeenCalled();
+  });
+
+  it("removes a server and shows the new list", async () => {
+    const lists: McpServer[][] = [[{ name: "web", personal: true, oauth: true, status: "needs_auth" }], []];
+    const api = fakeApi({ mcpList: vi.fn(async () => lists.shift() ?? []) });
+    const chat = chatOf(api, { authWaitMs: 60_000, pollMs: 1 });
+    await chat.refreshMcp();
+    const waiting = chat.authorize("web", vi.fn());
+    await sleep();
+    expect(chat.getState().authorizing).toEqual(["web"]);
+    await chat.removeMcp("web");
+    await waiting;
+    expect(api.mcpRemove).toHaveBeenCalledWith("web");
+    expect([chat.getState().mcp, chat.getState().authorizing]).toEqual([[], []]);
+  });
+
+  it("reports a failed removal", async () => {
+    const api = fakeApi({ mcpRemove: vi.fn(async () => { throw new HttpError(404, "no such personal server"); }) });
+    const chat = chatOf(api);
+    await chat.removeMcp("web");
+    expect(chat.getState().error).toBe("no such personal server");
   });
 });
 

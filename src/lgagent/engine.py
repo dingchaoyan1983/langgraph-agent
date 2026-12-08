@@ -390,6 +390,16 @@ class Engine:
         self._require_valid_id(user_id)
         await self._catalog.cancel(user_id, name)
 
+    async def mcp_add(self, user_id: str, name: str, *, url, headers=None, oauth=None) -> McpStatus:
+        """Adds a personal MCP server for the user; raises `InvalidServer` for one that may not be added and `ServerExists` for a taken name."""
+        self._require_valid_id(user_id)
+        return await self._catalog.add(user_id, name, url=url, headers=headers, oauth=oauth)
+
+    async def mcp_remove(self, user_id: str, name: str) -> None:
+        """Removes one of the user's personal MCP servers, with the connection and the credentials the user has for it."""
+        self._require_valid_id(user_id)
+        await self._catalog.remove(user_id, name)
+
     async def _abandon(self, session_id: str) -> None:
         calls = await self._unanswered_calls(session_id)
         if calls:

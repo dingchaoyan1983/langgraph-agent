@@ -141,6 +141,17 @@ describe("Api", () => {
     expect(JSON.parse(calls[1].body!)).toEqual({ callback_url: "http://127.0.0.1:8000/oauth/callback?code=1&state=2" });
   });
 
+  it("adds and removes a personal MCP server", async () => {
+    const { api, calls } = fakeFetch((call) => (call.method === "DELETE" ? new Response(null, { status: 204 }) : json({ name: "my web" }, 201)));
+    await api.mcpAdd({ name: "my-web", url: "https://example.com/mcp", oauth: true });
+    await api.mcpRemove("my web");
+    expect(calls.map((c) => [c.method, c.url])).toEqual([
+      ["POST", "/mcp"],
+      ["DELETE", "/mcp/my%20web"],
+    ]);
+    expect(JSON.parse(calls[0].body!)).toEqual({ name: "my-web", url: "https://example.com/mcp", oauth: true });
+  });
+
   it("fetches an attachment with the user header, so it can be shown or saved", async () => {
     const { api, calls } = fakeFetch(() => new Response("hello", { status: 200, headers: { "content-type": "text/plain; charset=utf-8", "x-preview-truncated": "true" } }));
     const file = await api.attachment("s1", "a1", { preview: true });

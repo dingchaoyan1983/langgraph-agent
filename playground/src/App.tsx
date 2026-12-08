@@ -49,6 +49,10 @@ export function App() {
     if (window.confirm(`删除会话「${session.title || "未命名"}」？`)) void chat.remove(session.id);
   };
 
+  const removeMcp = (name: string) => {
+    if (window.confirm(`删除 MCP 服务「${name}」？它的授权也会一起删除。`)) void chat.removeMcp(name);
+  };
+
   return (
     <div className="app">
       <aside className="side">
@@ -87,6 +91,8 @@ export function App() {
           onAuthorize={authorizeInWindow}
           onComplete={(name, url) => void chat.completeAuth(name, url)}
           onCancel={(name) => void chat.cancelAuth(name)}
+          onAdd={(server) => chat.addMcp(server)}
+          onRemove={removeMcp}
         />
       </aside>
       <main>

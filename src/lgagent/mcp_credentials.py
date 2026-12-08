@@ -89,3 +89,9 @@ class CredentialStore:
 
     async def clear_tokens(self, user_id: str, server: str, url: str) -> None:
         await self.put(self._key(user_id, server, url), tokens=None, expires_at=None)
+
+    async def delete(self, user_id: str, server: str, url: str) -> None:
+        """Forget everything the user has with a server at this URL."""
+        async with self._lock:
+            await self._conn.execute("DELETE FROM mcp_credentials WHERE user_id = ? AND server = ? AND url_hash = ?", self._key(user_id, server, url))
+            await self._conn.commit()

@@ -1,7 +1,7 @@
 import type { Api } from "./api.ts";
 import { mimeOf } from "./attachments.ts";
 import { applyEvent, fromHistory, leftUnanswered, markForm, pendingForm, type Turn } from "./transcript.ts";
-import type { History, McpServer, OutgoingAttachment, SessionInfo, WireEvent } from "./types.ts";
+import type { History, McpServer, NewMcpServer, OutgoingAttachment, SessionInfo, WireEvent } from "./types.ts";
 
 export type ApiLike = Pick<
   Api,
@@ -19,6 +19,8 @@ export type ApiLike = Pick<
   | "mcpAuthorize"
   | "mcpComplete"
   | "mcpCancel"
+  | "mcpAdd"
+  | "mcpRemove"
 >;
 
 export type ChatState = {
@@ -393,5 +395,27 @@ export class Chat {
       this.fail(err);
     }
     this.set({ authorizing: this.state.authorizing.filter((n) => n !== name) });
+  }
+
+  /** True when the engine took the server; otherwise the reason is in `error`. */
+  async addMcp(server: NewMcpServer): Promise<boolean> {
+    try {
+      await this.api.mcpAdd(server);
+    } catch (err) {
+      this.fail(err);
+      return false;
+    }
+    await this.refreshMcp();
+    return true;
+  }
+
+  async removeMcp(name: string): Promise<void> {
+    try {
+      await this.api.mcpRemove(name);
+      this.set({ authorizing: this.state.authorizing.filter((n) => n !== name) });
+    } catch (err) {
+      this.fail(err);
+    }
+    await this.refreshMcp();
   }
 }

@@ -18,11 +18,6 @@ from .topics import TopicCheckFailed
 
 DB_PATH = "sessions.db"
 ROOT = os.environ.get("LG_ROOT", "agent-data")
-
-
-def allow_private_urls() -> bool:
-    """`LG_ALLOW_PRIVATE_URLS=1` lets personal MCP servers sit on private or shared (VPN, CGNAT) addresses and use plain http."""
-    return os.environ.get("LG_ALLOW_PRIVATE_URLS") == "1"
 REDIRECT_URI = os.environ.get("LG_OAUTH_REDIRECT_URI", DEFAULT_REDIRECT_URI)
 
 
@@ -151,7 +146,7 @@ async def trace(engine: Engine, session_id: str, user_id: str, subagent_id: str)
 
 async def main(session_id: str, user_id: str) -> None:
     watch = False
-    async with Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), root=ROOT, allow_private_urls=allow_private_urls(), oauth_redirect_uri=REDIRECT_URI) as engine:
+    async with Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=REDIRECT_URI) as engine:
         try:
             if await engine.interrupted(session_id, user_id=user_id):
                 print("! The last run was interrupted. /resume continues it; sending a message abandons it.")

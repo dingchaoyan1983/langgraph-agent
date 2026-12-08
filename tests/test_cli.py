@@ -66,15 +66,6 @@ def test_parses_the_session_and_the_user(argv, expected):
     assert parse_args(argv) == expected
 
 
-def test_the_private_url_switch_is_off_unless_the_environment_turns_it_on(monkeypatch):
-    monkeypatch.delenv("LG_ALLOW_PRIVATE_URLS", raising=False)
-    assert cli.allow_private_urls() is False
-    monkeypatch.setenv("LG_ALLOW_PRIVATE_URLS", "1")
-    assert cli.allow_private_urls() is True
-    monkeypatch.setenv("LG_ALLOW_PRIVATE_URLS", "yes")
-    assert cli.allow_private_urls() is False
-
-
 def test_the_needs_auth_event_is_always_shown(capsys):
     render("custom", {"event": "mcp.needs_auth", "server": "demo"}, watch=False)
     assert "! demo needs authorization: /auth demo" in capsys.readouterr().out

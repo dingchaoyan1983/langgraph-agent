@@ -48,8 +48,10 @@ agent-data/
   global/refusal.md                     被拦截时的回复（可选）
   global/mcp.json                       所有用户可见
   global/skills/<name>/SKILL.md
+  global/shell.json                     run_shell 的命令白名单（可选）
   users/<user_id>/mcp.json              只有该用户可见
   users/<user_id>/skills/<name>/SKILL.md
+  users/<user_id>/workspace/            该用户的工作区，文件工具读写的文件在这里
 ```
 
 **Skill**：一个目录，必须有 `SKILL.md`，由 YAML frontmatter（`name` 必须等于目录名，`description` 必填）和正文组成，目录里可以放 `references/` 等任意文本文件。模型通过 `Skill` 工具加载：`Skill(name)` 返回正文和其他文件清单，`Skill(name, file="references/x.md")` 读目录内的一个文件。限制：目录名 `[a-z0-9-]{1,64}`，单个文件不超过 64KB 且为 UTF-8，每个 Skill 不超过 500 个文件、2MB，不跟随符号链接。脚本能被读到源码，但不能被执行。不合格的 Skill 会被跳过并记一条 warning。工具描述里每个 Skill 的 `description` 只列前 300 个字符。
@@ -63,7 +65,7 @@ agent-data/
 }
 ```
 
-- `stdio` 只允许出现在 `global/mcp.json`；个人配置只能是 `streamable_http`，且必须是 `https`、解析到公网地址（`Engine.open(allow_private_urls=True)`，CLI 与 HTTP 服务用环境变量 `LG_ALLOW_PRIVATE_URLS=1`，可关掉这个检查：内网、VPN 或运营商 NAT 段（100.64.0.0/10）上的服务需要它，测试里也用它）。
+- `stdio` 只允许出现在 `global/mcp.json`；个人配置只能是 `streamable_http`，且必须是 `https`、解析到公网地址（`Engine.open(allow_private_urls=True)` 关掉这个检查，库的默认是开着；CLI 与 HTTP 服务一律关掉它，因为内网、VPN 或运营商 NAT 段（100.64.0.0/10）上的服务需要访问，测试里也用它）。
 - 个人配置里写 `{"disabled": true}` 可以为自己关掉同名的全局服务。
 - 连接在用户第一次有 Run 时建立并保持到引擎关闭；连不上的服务跳过并记 warning，60 秒内不重试。名字不合法（模型 API 要求 `[A-Za-z0-9_-]{1,64}`）或重名的工具被跳过，内置工具优先。
 - 工具返回的非文本内容（图片等）只给模型一个 `[image omitted]` 占位。日志不含请求头。
@@ -79,6 +81,28 @@ agent-data/
 6. 个人服务的每个 HTTP 请求（包括授权服务器的发现、注册、换令牌和重定向）都要满足"https 且公网地址"。
 
 限制：令牌以明文存放在 SQLite 里；没有"撤销授权"，重新授权会覆盖旧凭据；必须能用本地浏览器打开授权地址。
+
+## 工作区与命令
+
+有 `LG_ROOT` 时，每个用户有一个工作区 `users/<user_id>/workspace/`，该用户所有 Session 共用，不随 Session 删除。Agent 和 Subagent 都有这些工具，种类是 `builtin`：
+
+- `read_file`：读文本文件，带行号，大文件用 `offset`、`limit` 分页（最多 2000 行或 64KB）。
+- `write_file`：创建或整体覆盖文件，自动建父目录，内容不超过 1MB。
+- `edit_file`：把 `old_string` 换成 `new_string`；`old_string` 必须恰好出现一次，除非 `replace_all=true`。
+- `list_dir`、`glob`、`grep`：列目录（一层）、按模式找文件（最近修改的在前）、用正则搜内容（可选 `glob` 过滤，`output_mode` 取 `files_with_matches`、`content`、`count`）。`glob` 和 `grep` 跳过 `.git` 和 `node_modules`；`grep` 跳过二进制、非 UTF-8 和超过 1MB 的文件。结果最多 500（`grep` 250）条，超出会说明。`glob` 的模式不含 `/` 时匹配任意深度的文件名，含 `/` 时匹配相对搜索目录的路径，`**` 跨目录。
+- `run_shell`：运行一条命令，只在管理员配置了白名单时才有。
+
+所有路径都相对工作区；绝对路径、盘符、`..`、符号链接和 junction 都会得到 `Invalid path`。大小写不同、撞上别人文件夹的用户 id（见上一节）没有工作区。
+
+**命令白名单**是 `global/shell.json`：
+
+```json
+{"allowlist": ["ls", "cat", "echo", "pwd", "find", "grep", "rg", "head", "tail", "wc", "node", "npm", "pnpm", "yarn", "npx", "tsc", "git"]}
+```
+
+文件不存在、损坏或列表为空时没有 `run_shell`。条目只能是命令名（不能带路径或空格），不合格的被跳过并记一条 warning。命令用 `shlex` 切分后直接启动，**不经过 shell**，所以管道、重定向、`&&`、`;`、`$(...)` 都不生效；第一个词不在白名单里得到错误结果，并列出可用的命令。命令的 cwd 是工作区，环境变量只有 `PATH`、`LANG`、`LC_ALL`、`TZ`、`SYSTEMROOT`、`COMSPEC`、`PATHEXT`、`TEMP`、`TMP`，另外 `HOME` 和 `USERPROFILE` 指向工作区，服务进程里的其他变量（比如模型的 API key）不会传给命令。超过 60 秒（模型可以调低）就杀掉整棵进程树，输出最多 30,000 字符。非零退出码不是错误结果：输出和 `[exit code N]` 一起返回。
+
+**`run_shell` 不是沙箱。** 白名单只能挡住不在名单里的命令：名单里的 `node`、`npm`、`npx`、`git`、`find` 本来就能执行任意代码，`cat /etc/passwd` 或 `cat ../../bob/…` 这类参数里的路径也不检查，能读到工作区之外，包括别的用户的数据。它只适合可信的部署；需要隔离时要在容器里跑引擎。部署目标是 Linux；在 Windows 上只有真正的可执行文件（`git`、`node`）能用，`npm.cmd` 这类批处理脚本会被拒绝（Windows 会经 `cmd.exe` 运行它们，参数里的 `&` 等会被解释），`ls`、`cat` 要装 Git for Windows 或用 WSL。
 
 ## 话题限制
 
