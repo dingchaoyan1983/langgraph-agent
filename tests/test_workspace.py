@@ -274,6 +274,13 @@ async def test_run_shell_refuses_a_command_that_is_not_on_the_list(tmp_path, pyt
     assert message.content == "Tool failed: Command not allowed: curl. Allowed: python"
 
 
+async def test_a_star_in_the_allowlist_allows_any_command(tmp_path, python_allowed):
+    file = tmp_path / "shell.json"
+    file.write_text(json.dumps({"allowlist": ["*"]}), encoding="utf-8")
+    message = await shell(tmp_path, 'python -c "print(1)"', allowlist=load_allowlist(file))
+    assert message.status == "success" and message.content == "1"
+
+
 async def test_run_shell_does_not_interpret_shell_operators(tmp_path, python_allowed):
     message = await shell(tmp_path, "python -c \"print('a')\" && python -c \"print('b')\"")
     assert message.content == "a"

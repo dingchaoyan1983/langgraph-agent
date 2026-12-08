@@ -204,4 +204,8 @@ export function markForm(turns: Turn[], callId: string, state: "answered" | "can
 }
 
 /** What to tell the user about a Run that ended in an error. */
-export const errorText = (error?: string): string => (error === "TopicCheckFailed" ? "话题检查失败，请重发" : `出错：${error}`);
+export const errorText = (error?: string): string => {
+  if (error === "TopicCheckFailed") return "话题检查失败，请重发";
+  if (error === "GraphRecursionError") return "已达到步数上限，点右上角“继续”接着做";
+  return `出错：${error}`;
+};

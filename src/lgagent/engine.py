@@ -12,6 +12,7 @@ from pathlib import Path
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from .attachments import (
@@ -169,7 +170,7 @@ class Engine:
         root: str | Path | None = None,
         allow_private_urls: bool = False,
         oauth_redirect_uri: str = DEFAULT_REDIRECT_URI,
-        max_steps: int = 50,
+        max_steps: int = 100,
         run_timeout: float = 600.0,
         subagent_timeout: float = 120.0,
         tool_timeout: float = TOOL_TIMEOUT,
@@ -537,7 +538,10 @@ class Engine:
                 await run.publish(("custom", task_event(TASK_STOPPED, subagent_id)))
         except Exception as err:
             error = err
-            if not isinstance(err, _CALLER_ERRORS):
+            if isinstance(err, GraphRecursionError):
+                # The state is kept with its unanswered tool calls, so the client can `resume`; no traceback needed.
+                logger.warning("run hit the step limit: session=%s", session_id)
+            elif not isinstance(err, _CALLER_ERRORS):
                 # The error also reaches subscribers, but a Run nobody follows would otherwise fail silently.
                 logger.error("run failed: session=%s", session_id, exc_info=err)
         finally:

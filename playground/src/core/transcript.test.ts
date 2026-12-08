@@ -252,8 +252,9 @@ describe("a blocked message", () => {
 });
 
 describe("errorText", () => {
-  it("asks the user to send again when the topic check failed, and names any other error", () => {
+  it("asks the user to send again when the topic check failed, tells how to go on after the step limit, and names any other error", () => {
     expect(errorText("TopicCheckFailed")).toBe("话题检查失败，请重发");
+    expect(errorText("GraphRecursionError")).toBe("已达到步数上限，点右上角“继续”接着做");
     expect(errorText("TimeoutError")).toBe("出错：TimeoutError");
   });
 });

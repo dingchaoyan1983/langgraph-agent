@@ -23,7 +23,7 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 - `("custom", {...})`：Subagent 的过程，事件名和字段见 `src/lgagent/events.py`，每条都带 `id`（Subagent id）。另有 `mcp.needs_auth`（带 `server` 名）：某个 MCP 服务需要用户授权，这个 Run 用不上它的工具。
 - 拦截时还有 `("custom", {"event": "topic.blocked", "text": 拒绝语})`，以及 guard 节点自己的 `("updates", {"guard": ...})`（HTTP 层不转发它，CLI 忽略它）。
 
-护栏（`Engine.open` 的参数）：`max_steps`（默认 50）、`run_timeout`（默认 600 秒）、`subagent_timeout`（默认 120 秒）、`tool_timeout`（默认 120 秒，单个工具调用的上限，超时得到 `Tool failed: TimeoutError`）。主 Run 达到上限时订阅者收到 `GraphRecursionError` 或 `TimeoutError`；Subagent 达到上限或超时时，父 Agent 收到一条 `Subagent failed: ...` 的错误工具结果并继续。
+护栏（`Engine.open` 的参数）：`max_steps`（默认 100，一轮“模型调用 + 工具执行”算两步）、`run_timeout`（默认 600 秒）、`subagent_timeout`（默认 120 秒）、`tool_timeout`（默认 120 秒，单个工具调用的上限，超时得到 `Tool failed: TimeoutError`）。主 Run 达到上限时订阅者收到 `GraphRecursionError` 或 `TimeoutError`（对话状态保留，客户端可以 `resume` 接着跑，只记一条 warning）；Subagent 达到上限或超时时，父 Agent 收到一条 `Subagent failed: ...` 的错误工具结果并继续。
 
 ## Session 与附件
 
@@ -100,7 +100,7 @@ agent-data/
 {"allowlist": ["ls", "cat", "echo", "pwd", "find", "grep", "rg", "head", "tail", "wc", "node", "npm", "pnpm", "yarn", "npx", "tsc", "git"]}
 ```
 
-文件不存在、损坏或列表为空时没有 `run_shell`。条目只能是命令名（不能带路径或空格），不合格的被跳过并记一条 warning。命令用 `shlex` 切分后直接启动，**不经过 shell**，所以管道、重定向、`&&`、`;`、`$(...)` 都不生效；第一个词不在白名单里得到错误结果，并列出可用的命令。命令的 cwd 是工作区，环境变量只有 `PATH`、`LANG`、`LC_ALL`、`TZ`、`SYSTEMROOT`、`COMSPEC`、`PATHEXT`、`TEMP`、`TMP`，另外 `HOME` 和 `USERPROFILE` 指向工作区，服务进程里的其他变量（比如模型的 API key）不会传给命令。超过 60 秒（模型可以调低）就杀掉整棵进程树，输出最多 30,000 字符。非零退出码不是错误结果：输出和 `[exit code N]` 一起返回。
+文件不存在、损坏或列表为空时没有 `run_shell`。条目只能是命令名（不能带路径或空格），不合格的被跳过并记一条 warning。条目 `"*"` 表示允许任意命令，不再检查名单。命令用 `shlex` 切分后直接启动，**不经过 shell**，所以管道、重定向、`&&`、`;`、`$(...)` 都不生效；第一个词不在白名单里得到错误结果，并列出可用的命令。命令的 cwd 是工作区，环境变量只有 `PATH`、`LANG`、`LC_ALL`、`TZ`、`SYSTEMROOT`、`COMSPEC`、`PATHEXT`、`TEMP`、`TMP`，另外 `HOME` 和 `USERPROFILE` 指向工作区，服务进程里的其他变量（比如模型的 API key）不会传给命令。超过 60 秒（模型可以调低）就杀掉整棵进程树，输出最多 30,000 字符。非零退出码不是错误结果：输出和 `[exit code N]` 一起返回。
 
 **`run_shell` 不是沙箱。** 白名单只能挡住不在名单里的命令：名单里的 `node`、`npm`、`npx`、`git`、`find` 本来就能执行任意代码，`cat /etc/passwd` 或 `cat ../../bob/…` 这类参数里的路径也不检查，能读到工作区之外，包括别的用户的数据。它只适合可信的部署；需要隔离时要在容器里跑引擎。部署目标是 Linux；在 Windows 上只有真正的可执行文件（`git`、`node`）能用，`npm.cmd` 这类批处理脚本会被拒绝（Windows 会经 `cmd.exe` 运行它们，参数里的 `&` 等会被解释），`ls`、`cat` 要装 Git for Windows 或用 WSL。
 

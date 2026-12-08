@@ -30,6 +30,7 @@ MAX_GREP_FILE_BYTES = 1024 * 1024
 MAX_MATCH_CHARS = 300
 SHELL_TIMEOUT = 60.0
 MAX_OUTPUT_CHARS = 30_000
+ANY_COMMAND = "*"
 COMMAND_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 ENV_KEPT = ("PATH", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP")
 IGNORED_DIRS = {".git", "node_modules"}
@@ -103,7 +104,7 @@ def load_allowlist(path: Path) -> list[str]:
         return []
     valid = []
     for name in names:
-        if isinstance(name, str) and COMMAND_NAME.fullmatch(name):
+        if isinstance(name, str) and (name == ANY_COMMAND or COMMAND_NAME.fullmatch(name)):
             valid.append(name)
         else:
             logger.warning("shell allowlist entry %r skipped: not a plain command name", name)
@@ -335,7 +336,7 @@ class Workspace:
             raise ValueError(f"Cannot parse command: {err}") from None
         if not argv:
             raise ValueError("Empty command")
-        if argv[0] not in allowed:
+        if ANY_COMMAND not in allowed and argv[0] not in allowed:
             raise ValueError(f"Command not allowed: {argv[0]}. Allowed: {', '.join(allowed)}")
         env = self.shell_env()
         executable = shutil.which(argv[0], path=env.get("PATH"))
@@ -475,8 +476,8 @@ def workspace_tools(folder: Path, allowlist: Sequence[str] = ()) -> list[BaseToo
                 coroutine=run_shell,
                 name="run_shell",
                 description=(
-                    "Run one command in the workspace and get its output. Only these commands are allowed: "
-                    f"{', '.join(allowed)}. There is no shell: pipes, redirects, `&&`, `;` and `$(...)` do not work. "
+                    "Run one command in the workspace and get its output. "
+                    f"{'Any command is allowed' if ANY_COMMAND in allowed else 'Only these commands are allowed: ' + ', '.join(allowed)}. There is no shell: pipes, redirects, `&&`, `;` and `$(...)` do not work. "
                     "A command that runs over 60 seconds is killed; long output is cut."
                 ),
                 args_schema=RunShellArgs,
