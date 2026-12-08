@@ -18,7 +18,7 @@ from starlette.routing import Route
 
 from .attachments import Attachment, AttachmentNotFound, InvalidAttachment
 from .catalog import UnknownServer
-from .cli import DB_PATH, ROOT
+from .cli import DB_PATH, ROOT, allow_private_urls
 from .engine import (
     Engine,
     FormPending,
@@ -365,7 +365,7 @@ class Server(uvicorn.Server):
 
 
 async def serve(args: argparse.Namespace) -> None:
-    async with Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), root=ROOT, oauth_redirect_uri=f"{args.public_url}/oauth/callback") as engine:
+    async with Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), root=ROOT, allow_private_urls=allow_private_urls(), oauth_redirect_uri=f"{args.public_url}/oauth/callback") as engine:
         # Open streams must not hold the shutdown: the Runs behind them go on without a subscriber anyway.
         config = uvicorn.Config(create_app(engine), host=args.host, port=args.port, timeout_graceful_shutdown=5)
         await Server(config).serve()

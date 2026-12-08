@@ -63,7 +63,7 @@ agent-data/
 }
 ```
 
-- `stdio` 只允许出现在 `global/mcp.json`；个人配置只能是 `streamable_http`，且必须是 `https`、解析到公网地址（`Engine.open(allow_private_urls=True)` 可关掉这个检查，仅用于测试）。
+- `stdio` 只允许出现在 `global/mcp.json`；个人配置只能是 `streamable_http`，且必须是 `https`、解析到公网地址（`Engine.open(allow_private_urls=True)`，CLI 与 HTTP 服务用环境变量 `LG_ALLOW_PRIVATE_URLS=1`，可关掉这个检查：内网、VPN 或运营商 NAT 段（100.64.0.0/10）上的服务需要它，测试里也用它）。
 - 个人配置里写 `{"disabled": true}` 可以为自己关掉同名的全局服务。
 - 连接在用户第一次有 Run 时建立并保持到引擎关闭；连不上的服务跳过并记 warning，60 秒内不重试。名字不合法（模型 API 要求 `[A-Za-z0-9_-]{1,64}`）或重名的工具被跳过，内置工具优先。
 - 工具返回的非文本内容（图片等）只给模型一个 `[image omitted]` 占位。日志不含请求头。
