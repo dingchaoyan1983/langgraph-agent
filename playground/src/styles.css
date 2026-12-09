@@ -447,8 +447,7 @@ details[open] > summary .trace-chevron { transform: rotate(90deg); }
   padding-left: 8px;
 }
 
-.reasoning,
-.compacted {
+.reasoning {
   margin: 6px 0;
   padding-left: 8px;
   border-left: 2px solid var(--line);
@@ -458,6 +457,17 @@ details[open] > summary .trace-chevron { transform: rotate(90deg); }
   display: flex;
   align-items: center;
   gap: 6px;
+  cursor: pointer;
+}
+
+.compacted {
+  max-width: 820px;
+  margin: 14px auto;
+  padding: 6px 0;
+  border-top: 1px dashed var(--line);
+  border-bottom: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .compacted summary {

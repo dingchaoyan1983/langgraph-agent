@@ -37,7 +37,7 @@ export function Composer({
 
   const send = async () => {
     const body = text.trim();
-    if ((!body && files.length === 0) || running) return;
+    if ((!body && files.length === 0) || running || compacting) return;
     const sent = { text: body, files };
     setText("");
     setFiles([]);
@@ -78,7 +78,7 @@ export function Composer({
         <button type="button" onClick={onCompact} disabled={!canCompact || running || compacting} title="把此前的对话压成摘要，模型之后只读摘要和新消息">
           {compacting ? "压缩中…" : "压缩"}
         </button>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} onKeyDown={key} rows={2} placeholder="输入消息，Enter 发送，Shift+Enter 换行" disabled={running} />
+        <textarea value={text} onChange={(e) => setText(e.target.value)} onKeyDown={key} rows={2} placeholder="输入消息，Enter 发送，Shift+Enter 换行" disabled={running || compacting} />
         {running ? (
           <button type="button" className="composer-button danger" aria-label="停止" title="停止生成" onClick={onStop}>
             <Square size={15} fill="currentColor" aria-hidden />

@@ -245,6 +245,21 @@ describe("Conversation", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "压缩" }) as HTMLButtonElement).disabled).toBe(true));
   });
 
+  it("locks the message box while a compression is under way", async () => {
+    const before: UIMessage[] = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] },
+      { id: "a-u1", role: "assistant", parts: [{ type: "text", text: "yo" }] },
+    ];
+    let done!: (h: Opened["history"]) => void;
+    mount(() => sse(start, finish), { history: { messages: before, interrupted: false }, onCompact: () => new Promise((resolve) => (done = resolve)) });
+    fireEvent.click(screen.getByRole("button", { name: "压缩" }));
+    expect(await screen.findByRole("button", { name: "压缩中…" })).toBeTruthy();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+    done({ messages: before, interrupted: false });
+    await waitFor(() => expect((screen.getByRole("textbox") as HTMLTextAreaElement).disabled).toBe(false));
+  });
+
   it("has nothing to compress in an empty conversation", () => {
     mount(() => sse(start, finish));
     expect((screen.getByRole("button", { name: "压缩" }) as HTMLButtonElement).disabled).toBe(true);
