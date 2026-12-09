@@ -8,6 +8,7 @@ import uvicorn
 from langchain_core.messages import ToolMessage
 
 from fakes import FakeModel, ai, calls, is_subagent
+from http_helpers import user_message
 from lgagent import cli
 from lgagent.engine import Engine
 from lgagent.server import Server, create_app, parse_args
@@ -65,17 +66,17 @@ async def test_a_client_leaving_does_not_stop_the_run(db):
         port = server.servers[0].sockets[0].getsockname()[1]
         try:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers={"X-User-Id": "alice"}) as http:
-                async with http.stream("POST", "/sessions/s1/messages", json={"text": "go"}) as response:
+                async with http.stream("POST", "/sessions/s1/messages", json=user_message("go")) as response:
                     assert response.headers["content-type"].startswith("text/event-stream")
                     lines = []
                     async for line in response.aiter_lines():
                         lines.append(line)
-                        if "task.started" in line:
+                        if '"type":"data-subagent"' in line:
                             break  # leaving while the Subagent is still working
                 async with asyncio.timeout(10):
-                    while (await http.get("/sessions/s1/messages")).json()["messages"][-1].get("text") != "all done":
+                    while "all done" not in str((await http.get("/sessions/s1/messages")).json()["messages"][-1]):
                         await asyncio.sleep(0.1)
         finally:
             server.should_exit = True
             await serving
-        assert any("task.started" in line for line in lines)
+        assert any('"type":"data-subagent"' in line for line in lines)

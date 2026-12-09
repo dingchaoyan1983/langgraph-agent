@@ -14,5 +14,5 @@ export default defineConfig({
       "/oauth": engine,
     },
   },
-  test: { environment: "node", include: ["src/**/*.test.ts"] },
+  test: { environment: "node", include: ["src/**/*.test.{ts,tsx}"] },
 });

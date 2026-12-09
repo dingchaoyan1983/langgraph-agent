@@ -1,0 +1,20 @@
+# 对外协议换成 AI SDK 的 UIMessageStream，引擎仍是 LangGraph
+
+HTTP 流原来是自定义 SSE（`text.delta`、`tool.call`、`task.*`、`form.requested`、`run.done`），playground 自己解析。我们决定：引擎（Run、Form 的 `interrupt`、Subagent、MCP、会话登记）不动，只把线上格式换成 Vercel AI SDK v6 的 UIMessageStream，后端用 `ai-sdk-stream-python` 写帧，前端用 `useChat`。旧协议完全替换，不并存。
+
+## Considered Options
+
+- **整体迁到 Node + TypeScript，用 AI SDK 的 `ToolLoopAgent`**（见 `docs/research/ai-sdk-agent-feasibility.md`）：AI SDK 原生，但会话登记、MCP 连接池、OAuth、Skill、护栏、中断续跑、附件都要重写，LangGraph 检查点里的历史也带不过去。
+- **保留 LangGraph，只换协议层（采用）**：`ai-sdk-stream-python` 只是协议编码器，不含 agent 循环，正好只替换 `wire.py` 和前端；Run 的暂停、续跑、中断语义不变。
+- **新旧协议并存**：唯一消费者是 playground，并存只会多维护一套。
+
+## Consequences
+
+- 一个 Run 对应一条 assistant UIMessage，id 为 `a-<该 Run 的用户消息 id>`，所以 Form 回答后的续流、`resume`、断线重放都落在同一条消息上。
+- Form 的暂停是"`AskForm` 的 `tool-input-available` 之后没有输出，流以 `finishReason: "tool-calls"` 结束"。回答仍走 `/form/reply`，由自定义 transport 按最后一条 assistant 消息里 `AskForm` 部件的状态选择端点；Run 仍是服务端真正暂停，不是"请求结束 + 客户端回填历史"。
+- 服务端只读最后一条用户消息，客户端发来的历史一律忽略，检查点仍是唯一数据源。
+- Subagent 进度用 `data-subagent`（`status`、`toolCount`、`lastTool`，按 `id` 整体替换，重放幂等），文字用 `transient` 的 `data-subagent-delta`，客户端累加，刷新后丢失，完整过程读 `/subagents/{id}/messages`。
+- 库面向 AI SDK v6 并要求 Python `<3.13`，前端钉在 `ai@6`；v7 的协议是否兼容未验证，升级前要重新核对。
+- 库的 `ctx.run()` 会把 `str(exc)` 发给客户端，我们不用它，终止事件只发异常类型名。
+- 断线重放（`GET /events`）从 `start` 开始，客户端把它当作整条消息的替换；所以历史接口不必剔除进行中的 Run，重放覆盖它即可。`useChat` 的自动重发由自定义 `shouldSend` 决定，且每个答案只发一次：Run 在答案之后没有任何输出就结束时，内置的判断会一直重发。
+- 接着前面回复往下跑的 Run（Form 回答、`resume`）的重放，以那条回复在 Run 开始时已有的内容开头（`Engine.subscribe` 先给出 `("history", messages)`，`RunStream.carry` 把它写成帧）。客户端在 `start` 把消息清空，如果重放以某个调用的结果开头，AI SDK 会抛 `No tool invocation found for tool call ID`，页面上只剩一行错误。

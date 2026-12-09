@@ -4,7 +4,7 @@ import pytest
 from langchain_core.messages import HumanMessage
 
 from fakes import FakeModel, ai
-from http_helpers import frames, serving
+from http_helpers import frames, serving, user_message
 
 BOB = {"X-User-Id": "bob"}
 PNG = b"\x89PNG\r\n\x1a\n" + b"UNIQUE-IMAGE-PAYLOAD"
@@ -24,20 +24,24 @@ def file(name, data):
 
 
 async def upload(http, *files, text="look", session="s1", headers=None):
-    response = await http.post(f"/sessions/{session}/messages", json={"text": text, "attachments": list(files)}, headers=headers)
+    response = await http.post(f"/sessions/{session}/messages", json=user_message(text, *files), headers=headers)
     return response
 
 
 async def attachments_of(http, session="s1"):
     history = (await http.get(f"/sessions/{session}/messages")).json()["messages"]
-    return history[0]["attachments"]
+    return [
+        {"id": p["providerMetadata"]["lgagent"]["id"], "name": p["filename"], "mime": p["mediaType"], "size": p["providerMetadata"]["lgagent"]["size"]}
+        for p in history[0]["parts"]
+        if p["type"] == "file"
+    ]
 
 
 async def test_the_model_gets_the_files_and_the_history_lists_them_without_bytes(db):
     model = hello()
     async with serving(db, model) as (http, _):
         response = await upload(http, file("notes.txt", b"remember the milk"), file("red.png", PNG))
-        assert response.status_code == 200 and frames(response)[-1]["type"] == "run.done"
+        assert response.status_code == 200 and frames(response)[-1]["type"] == "finish"
         listed = await attachments_of(http)
         assert [(a["name"], a["mime"], a["size"]) for a in listed] == [("notes.txt", "text/plain", 17), ("red.png", "image/png", len(PNG))]
         assert "UNIQUE-IMAGE-PAYLOAD" not in str((await http.get("/sessions/s1/messages")).json())
@@ -47,7 +51,7 @@ async def test_the_model_gets_the_files_and_the_history_lists_them_without_bytes
 
 async def test_a_message_can_be_just_files(db):
     async with serving(db, hello()) as (http, _):
-        response = await http.post("/sessions/s1/messages", json={"attachments": [file("a.md", b"# hi")]})
+        response = await http.post("/sessions/s1/messages", json=user_message("", file("a.md", b"# hi")))
         assert response.status_code == 200
         assert (await http.get("/sessions")).json()["sessions"][0]["title"] == "a.md"
 
@@ -56,16 +60,14 @@ async def test_a_message_can_be_just_files(db):
     "body",
     [
         {},
-        {"text": " "},
-        {"text": 5},
-        {"text": "x", "attachments": "a.txt"},
-        {"text": "x", "attachments": ["a.txt"]},
-        {"text": "x", "attachments": [{"data": "eA=="}]},
-        {"text": "x", "attachments": [{"name": "a.txt"}]},
-        {"text": "x", "attachments": [{"name": 5, "data": "eA=="}]},
-        {"text": "x", "attachments": [{"name": "a.txt", "data": "not base64!"}]},
-        {"text": "x", "attachments": [{"name": "a.txt", "data": "eA"}]},
-        {"text": "x", "attachments": [{"name": "a.txt", "data": "é"}]},
+        {"messages": []},
+        {"messages": [{"role": "user", "parts": [{"type": "text", "text": 5}]}]},
+        {"messages": [{"role": "user", "parts": [{"type": "file", "filename": "a.txt", "url": "a.txt"}]}]},
+        {"messages": [{"role": "user", "parts": [{"type": "file", "url": "data:text/plain;base64,eA=="}]}]},
+        {"messages": [{"role": "user", "parts": [{"type": "file", "filename": 5, "url": "data:text/plain;base64,eA=="}]}]},
+        {"messages": [{"role": "user", "parts": [{"type": "file", "filename": "a.txt", "url": "data:text/plain;base64,not base64!"}]}]},
+        {"messages": [{"role": "user", "parts": [{"type": "file", "filename": "a.txt", "url": "data:text/plain;base64,eA"}]}]},
+        {"messages": [{"role": "user", "parts": [{"type": "file", "filename": "a.txt", "url": "data:text/plain;base64,é"}]}]},
     ],
 )
 async def test_a_malformed_message_body_is_refused(db, body):
@@ -127,7 +129,7 @@ async def test_a_cut_preview_does_not_end_in_half_a_character(db):
 async def test_only_the_owner_can_read_a_file_and_only_through_its_own_session(db):
     async with serving(db, hello()) as (http, _):
         await upload(http, file("a.txt", b"mine"))
-        await http.post("/sessions/s2/messages", json={"text": "other"})
+        await http.post("/sessions/s2/messages", json=user_message("other"))
         [mine] = await attachments_of(http)
         for path, headers in [
             (f"/sessions/s1/attachments/{mine['id']}", BOB),
@@ -150,7 +152,7 @@ async def test_deleting_the_session_deletes_its_files(db):
 async def test_a_body_larger_than_the_attachments_can_make_is_refused_unread(db):
     # one 1000-byte file makes a body of at most ~1.4 KB of base64, plus 64 KB for the rest
     async with serving(db, hello(), max_attachments=1, max_attachment_bytes=1000) as (http, _):
-        big = {"text": "x" * 100_000}
+        big = user_message("x" * 100_000)
         response = await http.post("/sessions/s1/messages", json=big)
         assert (response.status_code, response.json()) == (413, {"error": "the body is too large"})
 
@@ -160,11 +162,11 @@ async def test_a_body_larger_than_the_attachments_can_make_is_refused_unread(db)
 
         response = await http.post("/sessions/s1/messages", content=chunks())  # no Content-Length to go by
         assert response.status_code == 413
-        assert (await http.post("/sessions/s1/messages", json={"text": "fine"})).status_code == 200
+        assert (await http.post("/sessions/s1/messages", json=user_message("fine"))).status_code == 200
 
 
 async def test_a_name_that_is_not_text_is_refused_and_starts_no_session(db):
-    body = b'{"text": "x", "attachments": [{"name": "\\ud800.txt", "data": "eA=="}]}'
+    body = b'{"messages": [{"role": "user", "parts": [{"type": "file", "filename": "\\ud800.txt", "url": "data:text/plain;base64,eA=="}]}]}'
     async with serving(db, hello()) as (http, _):
         response = await http.post("/sessions/s1/messages", content=body, headers={"Content-Type": "application/json"})
         assert response.status_code == 400 and "valid text" in response.json()["error"]

@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from fakes import FakeModel, ai, three_subagents
-from http_helpers import frames, serving
+from http_helpers import frames, serving, types, user_message
 
 BOB = {"X-User-Id": "bob"}
 
@@ -28,15 +28,15 @@ async def test_a_session_is_created_empty_and_belongs_to_its_user(db):
         session = response.json()["session_id"]
         assert (await http.get(f"/sessions/{session}/messages")).json()["messages"] == []
         assert (await http.get(f"/sessions/{session}/messages", headers=BOB)).status_code == 404
-        assert (await http.post(f"/sessions/{session}/messages", json={"text": "mine"}, headers=BOB)).status_code == 404
+        assert (await http.post(f"/sessions/{session}/messages", json=user_message("mine"), headers=BOB)).status_code == 404
         listed = (await http.get("/sessions")).json()["sessions"]
         assert [(s["id"], s["title"], s["running"]) for s in listed] == [(session, "", False)]
 
 
 async def test_the_list_shows_title_and_times_and_only_the_users_own(db):
     async with serving(db, hello()) as (http, _):
-        await http.post("/sessions/s1/messages", json={"text": "plan a trip"})
-        await http.post("/sessions/s2/messages", json={"text": "other"}, headers=BOB)
+        await http.post("/sessions/s1/messages", json=user_message("plan a trip"))
+        await http.post("/sessions/s2/messages", json=user_message("other"), headers=BOB)
         [item] = (await http.get("/sessions")).json()["sessions"]
         assert (item["id"], item["title"]) == ("s1", "plan a trip")
         assert item["created_at"].endswith("+00:00") and item["updated_at"] >= item["created_at"]
@@ -46,7 +46,7 @@ async def test_the_list_shows_title_and_times_and_only_the_users_own(db):
 async def test_the_list_is_paged_with_a_cursor(db):
     async with serving(db, hello()) as (http, _):
         for n in range(5):
-            await http.post(f"/sessions/s{n}/messages", json={"text": f"m{n}"})
+            await http.post(f"/sessions/s{n}/messages", json=user_message(f"m{n}"))
         seen, cursor = [], None
         while True:
             body = (await http.get("/sessions", params={"limit": 2, **({"cursor": cursor} if cursor else {})})).json()
@@ -66,7 +66,7 @@ async def test_a_bad_cursor_or_limit_is_refused(db, params, error):
 
 async def test_an_empty_cursor_means_the_first_page(db):
     async with serving(db, hello()) as (http, _):
-        await http.post("/sessions/s1/messages", json={"text": "hi"})
+        await http.post("/sessions/s1/messages", json=user_message("hi"))
         response = await http.get("/sessions?limit=20&cursor=")
         assert response.status_code == 200 and [s["id"] for s in response.json()["sessions"]] == ["s1"]
 
@@ -82,7 +82,7 @@ async def test_the_session_routes_need_a_user(db):
 
 async def test_a_session_can_be_deleted(db):
     async with serving(db, hello()) as (http, _):
-        await http.post("/sessions/s1/messages", json={"text": "hi"})
+        await http.post("/sessions/s1/messages", json=user_message("hi"))
         assert (await http.delete("/sessions/s1")).status_code == 204
         assert (await http.get("/sessions/s1/messages")).status_code == 404  # gone, like a Session that never was
         assert (await http.get("/sessions")).json()["sessions"] == []
@@ -90,7 +90,7 @@ async def test_a_session_can_be_deleted(db):
 
 async def test_deleting_what_is_missing_or_not_yours_is_not_found(db):
     async with serving(db, hello()) as (http, _):
-        await http.post("/sessions/s1/messages", json={"text": "hi"})
+        await http.post("/sessions/s1/messages", json=user_message("hi"))
         for session, headers in [("nope", None), ("s1", BOB)]:
             response = await http.delete(f"/sessions/{session}", headers=headers)
             assert (response.status_code, response.json()) == (404, {"error": "not found"})
@@ -100,7 +100,7 @@ async def test_deleting_what_is_missing_or_not_yours_is_not_found(db):
 
 async def test_a_session_with_a_run_is_not_deleted(db):
     async with serving(db, slow(0.5)) as (http, _):
-        running = asyncio.create_task(http.post("/sessions/s1/messages", json={"text": "go"}))
+        running = asyncio.create_task(http.post("/sessions/s1/messages", json=user_message("go")))
         await asyncio.sleep(0.2)
         response = await http.delete("/sessions/s1")
         assert (response.status_code, response.json()) == (409, {"error": "the session is busy"})
@@ -110,44 +110,44 @@ async def test_a_session_with_a_run_is_not_deleted(db):
 
 async def test_interrupting_ends_the_stream_with_run_interrupted(db):
     async with serving(db, slow()) as (http, _):
-        running = asyncio.create_task(http.post("/sessions/s1/messages", json={"text": "go"}))
+        running = asyncio.create_task(http.post("/sessions/s1/messages", json=user_message("go")))
         await asyncio.sleep(0.3)
         assert (await http.post("/sessions/s1/interrupt")).status_code == 204
         response = await running
         assert response.status_code == 200
-        assert frames(response) == [{"type": "run.interrupted", "data": {}}]
+        assert frames(response) == [{"type": "start", "messageId": frames(response)[0]["messageId"]}, {"type": "abort", "reason": "interrupted"}]
         assert (await http.get("/sessions")).json()["sessions"][0]["running"] is False
 
 
 async def test_interrupting_tells_the_client_which_subagents_were_stopped(db):
     async with serving(db, three_subagents()) as (http, _):
-        running = asyncio.create_task(http.post("/sessions/s1/messages", json={"text": "go"}))
+        running = asyncio.create_task(http.post("/sessions/s1/messages", json=user_message("go")))
         await asyncio.sleep(0.5)
         await http.post("/sessions/s1/interrupt")
         sent = frames(await running)
-        assert [f["type"] for f in sent][-3:] == ["task.stopped", "task.stopped", "run.interrupted"]
-        assert sorted(f["data"]["id"] for f in sent if f["type"] == "task.stopped") == ["t2", "t3"]
+        assert sent[-1] == {"type": "abort", "reason": "interrupted"}
+        assert sorted(f["id"] for f in sent if f["type"] == "data-subagent" and f["data"]["status"] == "stopped") == ["t2", "t3"]
 
 
 async def test_a_follower_sees_the_interrupt_too(db):
     async with serving(db, slow()) as (http, _):
-        running = asyncio.create_task(http.post("/sessions/s1/messages", json={"text": "go"}))
+        running = asyncio.create_task(http.post("/sessions/s1/messages", json=user_message("go")))
         await asyncio.sleep(0.3)
         follower = asyncio.create_task(http.get("/sessions/s1/events"))
         await asyncio.sleep(0.2)
         await http.post("/sessions/s1/interrupt")
-        assert frames(await follower) == frames(await running) == [{"type": "run.interrupted", "data": {}}]
+        assert types(await follower) == types(await running) == ["start", "abort"]
 
 
 async def test_interrupting_a_session_without_a_run_does_nothing(db):
     async with serving(db, hello()) as (http, _):
-        await http.post("/sessions/s1/messages", json={"text": "hi"})
+        await http.post("/sessions/s1/messages", json=user_message("hi"))
         assert (await http.post("/sessions/s1/interrupt")).status_code == 204
 
 
 async def test_only_the_owner_can_interrupt(db):
     async with serving(db, slow()) as (http, _):
-        running = asyncio.create_task(http.post("/sessions/s1/messages", json={"text": "go"}))
+        running = asyncio.create_task(http.post("/sessions/s1/messages", json=user_message("go")))
         await asyncio.sleep(0.3)
         response = await http.post("/sessions/s1/interrupt", headers=BOB)
         assert (response.status_code, response.json()) == (404, {"error": "not found"})

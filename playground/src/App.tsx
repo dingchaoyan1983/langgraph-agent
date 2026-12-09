@@ -1,12 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { Composer } from "./components/Composer.tsx";
+import { useEffect, useState } from "react";
+import { Conversation } from "./components/Conversation.tsx";
 import { McpPanel } from "./components/McpPanel.tsx";
 import { SessionList } from "./components/SessionList.tsx";
-import { Transcript } from "./components/Transcript.tsx";
 import type { SessionInfo } from "./core/types.ts";
-import { chat, USER_ID, useChatState } from "./useChat.ts";
-
-const NEAR_BOTTOM_PX = 60;
+import { api, chat, link, USER_ID, useChatState } from "./useChat.ts";
 
 /** Opens the authorization page in a window made inside the click, which is the only time a browser allows it. */
 function authorizeInWindow(name: string) {
@@ -30,19 +27,14 @@ function authorizeInWindow(name: string) {
 export function App() {
   const state = useChatState();
   const [userDraft, setUserDraft] = useState(state.user);
-  const transcript = useRef<HTMLElement>(null);
-  const following = useRef(true);
+  const [running, setRunning] = useState(false);
 
   useEffect(() => {
     void chat.start();
   }, []);
 
-  useEffect(() => {
-    const el = transcript.current;
-    if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [state.turns]);
-
-  const current = state.sessions.find((s) => s.id === state.sessionId);
+  const opened = state.opened;
+  const current = state.sessions.find((s) => s.id === opened?.id);
   const userValid = USER_ID.test(userDraft);
 
   const remove = (session: SessionInfo) => {
@@ -77,10 +69,10 @@ export function App() {
         </button>
         <SessionList
           sessions={state.sessions}
-          current={state.sessionId}
+          current={opened?.id ?? null}
           hasMore={state.nextCursor !== null}
-          live={state.running ? state.sessionId : null}
-          onOpen={(id) => id !== state.sessionId && void chat.open(id)}
+          live={running ? (opened?.id ?? null) : null}
+          onOpen={(id) => id !== opened?.id && void chat.open(id)}
           onDelete={remove}
           onMore={() => void chat.moreSessions()}
         />
@@ -96,56 +88,26 @@ export function App() {
         />
       </aside>
       <main>
-        <header>
-          <h2>{current?.title || (state.sessionId ? "新会话" : "")}</h2>
-          <span className="grow" />
-          {state.resumable && !state.running && (
-            <span className="notice">
-              上一次的 Run 被打断了。
-              <button type="button" onClick={() => void chat.resume()}>
-                继续
-              </button>
-              <small className="muted">（直接发新消息会放弃它）</small>
-            </span>
-          )}
-        </header>
-        <section
-          className="transcript"
-          ref={transcript}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            following.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
-          }}
-        >
-          {state.sessionId ? (
-            <Transcript
-              turns={state.turns}
-              running={state.running}
-              actions={{
-                sessionId: state.sessionId,
-                busy: state.running,
-                onReply: (callId, answer) => void chat.replyForm(callId, answer),
-                onCancel: (callId) => void chat.cancelForm(callId),
-                onAuthorize: authorizeInWindow,
-              }}
-            />
-          ) : (
-            <p className="muted empty">还没有打开的会话。发一条消息，或者新建一个。</p>
-          )}
-        </section>
+        {opened ? (
+          <Conversation
+            key={opened.key}
+            session={opened}
+            title={current?.title || "新会话"}
+            link={link}
+            onStop={() => api.interrupt(opened.id).catch((err) => chat.fail(err))}
+            onRunning={setRunning}
+            onRunEnded={() => void chat.runEnded()}
+            loadInterrupted={async () => (await api.history(opened.id)).interrupted}
+            onAuthorize={authorizeInWindow}
+          />
+        ) : (
+          <p className="muted empty">正在加载…</p>
+        )}
         {state.error && (
           <p role="alert" className="banner">
             {state.error} <button type="button" onClick={() => chat.dismissError()}>关闭</button>
           </p>
         )}
-        <Composer
-          running={state.running}
-          onSend={(text, files) => {
-            following.current = true;
-            return chat.send(text, files);
-          }}
-          onStop={() => void chat.interrupt()}
-        />
       </main>
     </div>
   );

@@ -249,6 +249,27 @@ async def test_a_run_survives_its_subscriber_leaving(db):
         assert last_text(await engine.messages("s1", user_id=USER)) == "all done,done"
 
 
+async def test_a_follower_of_a_run_that_goes_on_in_a_reply_is_first_given_what_the_reply_held(db):
+    def respond(messages):
+        return ai("thanks") if isinstance(messages[-1], ToolMessage) else calls(("f1", "AskForm", FORM_ARGS))
+
+    async with Engine.open(db, FakeModel(respond=respond, agent_delay=0.3)) as engine:
+        await drain(engine.send("s1", "go", user_id=USER))
+        answering = asyncio.create_task(drain(engine.reply("s1", {"city": "Paris"}, user_id=USER)))
+        await asyncio.sleep(0.1)
+        followed = await drain(engine.subscribe("s1", user_id=USER))
+        await answering
+        mode, held = followed[0]
+        assert mode == "history" and [type(m).__name__ for m in held] == ["HumanMessage", "AIMessage"]  # before the answer
+        assert await drain(engine.subscribe("s1", user_id=USER)) == []
+
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("x"), agent_delay=0.3)) as engine:
+        sending = asyncio.create_task(drain(engine.send("s2", "go", user_id=USER)))
+        await asyncio.sleep(0.1)
+        assert "history" not in [mode for mode, _ in await drain(engine.subscribe("s2", user_id=USER))]  # a message starts its reply: nothing came before
+        await sending
+
+
 async def test_subscribing_without_a_run_yields_nothing(db):
     async with Engine.open(db, FakeModel(respond=lambda m: ai("x"))) as engine:
         assert await drain(engine.subscribe("s1", user_id=USER)) == []
@@ -523,3 +544,24 @@ async def test_a_tool_that_hangs_does_not_hold_a_subagent(db, monkeypatch):
         monkeypatch.setattr(engine._catalog, "toolset", toolset)
         await drain(engine.send("s1", "go", user_id=USER))
         assert last_text(await engine.messages("s1", user_id=USER)) == "sub:error"
+
+
+async def test_a_run_speaks_for_the_user_message_it_answers(db):
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("hello"))) as engine:
+        items = await drain(engine.send("s1", "hi", user_id=USER, message_id="u1"))
+        human = next(m for mode, m in items if mode == "updates" and "guard" in m)["guard"]["messages"][0]
+        assert human.id == "u1"
+        assert await engine.anchor("s1", user_id=USER) == "u1"
+
+
+async def test_a_later_run_speaks_for_the_latest_user_message(db):
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("hello"))) as engine:
+        await drain(engine.send("s1", "hi", user_id=USER, message_id="u1"))
+        await drain(engine.send("s1", "more", user_id=USER, message_id="u2"))
+        assert await engine.anchor("s1", user_id=USER) == "u2"
+
+
+async def test_a_session_without_a_user_message_has_no_anchor(db):
+    async with Engine.open(db, FakeModel(respond=lambda m: ai("hello"))) as engine:
+        session = await engine.create_session(user_id=USER)
+        assert await engine.anchor(session, user_id=USER) is None

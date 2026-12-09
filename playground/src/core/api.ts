@@ -1,5 +1,4 @@
-import { parseSse } from "./sse.ts";
-import type { History, McpServer, NewMcpServer, OutgoingAttachment, SessionPage, WireEvent } from "./types.ts";
+import type { History, McpServer, NewMcpServer, SessionPage } from "./types.ts";
 
 export class HttpError extends Error {
   constructor(
@@ -12,7 +11,7 @@ export class HttpError extends Error {
 
 type Init = { method?: string; body?: unknown; signal?: AbortSignal };
 
-async function errorText(res: Response): Promise<string> {
+export async function errorText(res: Response): Promise<string> {
   try {
     const body = await res.json();
     if (typeof body?.error === "string") return body.error;
@@ -37,22 +36,14 @@ export class Api {
     return res;
   }
 
+  /** Who the next request will say it is. */
+  currentUser = (): string => this.user();
+
+  /** The fetch every request goes through, for what streams its own responses (the chat). */
+  fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => this.fetcher(input, init);
+
   private async json<T>(path: string, init?: Init): Promise<T> {
     return (await this.request(path, init)).json() as Promise<T>;
-  }
-
-  private async *stream(path: string, init: Init): AsyncGenerator<WireEvent> {
-    const res = await this.request(path, init);
-    const reader = res.body!.getReader();
-    const decoder = new TextDecoder();
-    let rest = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const parsed = parseSse(rest + decoder.decode(value, { stream: true }));
-      rest = parsed.rest;
-      yield* parsed.events;
-    }
   }
 
   async createSession(): Promise<string> {
@@ -74,26 +65,6 @@ export class Api {
 
   async subagentHistory(id: string, subagentId: string): Promise<History["messages"]> {
     return (await this.json<{ messages: History["messages"] }>(`/sessions/${id}/subagents/${encodeURIComponent(subagentId)}/messages`)).messages;
-  }
-
-  send(id: string, text: string, attachments: OutgoingAttachment[], signal?: AbortSignal) {
-    return this.stream(`/sessions/${id}/messages`, { method: "POST", body: { text, attachments }, signal });
-  }
-
-  resume(id: string, signal?: AbortSignal) {
-    return this.stream(`/sessions/${id}/resume`, { method: "POST", signal });
-  }
-
-  reply(id: string, answer: Record<string, unknown>, signal?: AbortSignal) {
-    return this.stream(`/sessions/${id}/form/reply`, { method: "POST", body: { answer }, signal });
-  }
-
-  cancelForm(id: string, message?: string, signal?: AbortSignal) {
-    return this.stream(`/sessions/${id}/form/cancel`, { method: "POST", body: { message }, signal });
-  }
-
-  follow(id: string, signal?: AbortSignal) {
-    return this.stream(`/sessions/${id}/events`, { signal });
   }
 
   async interrupt(id: string): Promise<void> {

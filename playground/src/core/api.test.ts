@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { Api, HttpError } from "./api.ts";
-import type { WireEvent } from "./types.ts";
 
 type Call = { url: string; method: string; headers: Record<string, string>; body?: string };
 
@@ -15,23 +14,6 @@ function fakeFetch(respond: (call: Call) => Response) {
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-function sse(chunks: string[], status = 200) {
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
-      controller.close();
-    },
-  });
-  return new Response(body, { status, headers: { "content-type": "text/event-stream" } });
-}
-
-async function drain(stream: AsyncIterable<WireEvent>) {
-  const out: WireEvent[] = [];
-  for await (const event of stream) out.push(event);
-  return out;
-}
 
 describe("Api", () => {
   it("sends the user on every request and reads JSON", async () => {
@@ -75,59 +57,28 @@ describe("Api", () => {
     await expect(api.history("s1")).rejects.toMatchObject({ status: 502, message: "502 Bad Gateway" });
   });
 
-  it("posts a message with its files and streams the events", async () => {
-    const { api, calls } = fakeFetch(() => sse(['data: {"type":"text.delta","data":{"text":"hi"}}\r\n\r\n', 'data: {"type":"run.done","data":{}}\r\n\r\n']));
-    const events = await drain(api.send("s1", "hello", [{ name: "a.txt", data: "eA==" }]));
-    expect(events.map((e) => e.type)).toEqual(["text.delta", "run.done"]);
-    expect(calls[0]).toMatchObject({ url: "/sessions/s1/messages", method: "POST" });
-    expect(JSON.parse(calls[0].body!)).toEqual({ text: "hello", attachments: [{ name: "a.txt", data: "eA==" }] });
-  });
-
-  it("raises the refusal of a stream when it is read, before any event", async () => {
-    const { api } = fakeFetch(() => json({ error: "a form is waiting for an answer" }, 409));
-    await expect(drain(api.send("s1", "again", []))).rejects.toMatchObject({ status: 409 });
-  });
-
-  it("reads a stream whose frames and multi-byte characters are split across chunks", async () => {
-    const frame = 'data: {"type":"text.delta","data":{"text":"你好"}}\r\n\r\n';
-    const bytes = new TextEncoder().encode(frame);
-    const cut = new TextEncoder().encode(frame.slice(0, frame.indexOf("你"))).length + 1; // one byte into the first character
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(bytes.slice(0, cut));
-        controller.enqueue(bytes.slice(cut));
-        controller.close();
-      },
-    });
-    expect(new TextDecoder().decode(bytes.slice(0, cut))).toContain("\ufffd"); // the cut really is inside a character
-    const { api } = fakeFetch(() => new Response(body, { status: 200 }));
-    expect(await drain(api.resume("s1"))).toEqual([{ type: "text.delta", data: { text: "你好" } }]);
-  });
-
-  it("answers, cancels and interrupts", async () => {
-    const { api, calls } = fakeFetch((call) => (call.url.endsWith("interrupt") ? new Response(null, { status: 204 }) : sse([])));
-    await drain(api.reply("s1", { city: "Paris" }));
-    await drain(api.cancelForm("s1", "no thanks"));
+  it("interrupts and deletes a session", async () => {
+    const { api, calls } = fakeFetch(() => new Response(null, { status: 204 }));
     await api.interrupt("s1");
-    expect(calls.map((c) => [c.method, c.url])).toEqual([
-      ["POST", "/sessions/s1/form/reply"],
-      ["POST", "/sessions/s1/form/cancel"],
-      ["POST", "/sessions/s1/interrupt"],
-    ]);
-    expect(JSON.parse(calls[0].body!)).toEqual({ answer: { city: "Paris" } });
-    expect(JSON.parse(calls[1].body!)).toEqual({ message: "no thanks" });
-  });
-
-  it("deletes a session and follows a run", async () => {
-    const { api, calls } = fakeFetch((call) => (call.method === "DELETE" ? new Response(null, { status: 204 }) : sse([])));
     await api.deleteSession("s1");
-    await drain(api.follow("s1"));
     expect(calls.map((c) => [c.method, c.url])).toEqual([
+      ["POST", "/sessions/s1/interrupt"],
       ["DELETE", "/sessions/s1"],
-      ["GET", "/sessions/s1/events"],
     ]);
   });
 
+  it("reads a stored conversation as messages", async () => {
+    const { api, calls } = fakeFetch(() => json({ messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] }], interrupted: true }));
+    expect(await api.history("s1")).toMatchObject({ messages: [{ id: "u1" }], interrupted: true });
+    expect(await api.subagentHistory("s1", "call 1")).toHaveLength(1);
+    expect(calls.map((c) => c.url)).toEqual(["/sessions/s1/messages", "/sessions/s1/subagents/call%201/messages"]);
+  });
+
+  it("lends the chat its fetch and its user, so the chat's requests are the page's own", async () => {
+    const { api, calls } = fakeFetch(() => json({}));
+    await api.fetch("/sessions/s1/events", { method: "GET" });
+    expect([api.currentUser(), calls[0].url]).toEqual(["alice", "/sessions/s1/events"]);
+  });
   it("drives MCP authorization", async () => {
     const { api, calls } = fakeFetch((call) => (call.method === "DELETE" ? new Response(null, { status: 204 }) : call.url.endsWith("complete") ? new Response(null, { status: 204 }) : json({ url: "https://auth.example/x" })));
     expect(await api.mcpAuthorize("my web")).toBe("https://auth.example/x");

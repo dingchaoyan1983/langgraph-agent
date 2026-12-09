@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../useChat.ts";
-import { errorText, fromHistory, type AssistantTurn, type Block, type ToolCall, type Turn } from "../core/transcript.ts";
+import { errorText, toTurns, type AssistantTurn, type Block, type ToolCall, type Turn } from "../core/transcript.ts";
 import { AttachmentChips } from "./Attachments.tsx";
 import { FormCard } from "./FormCard.tsx";
 import { KindBadge } from "./KindBadge.tsx";
@@ -41,34 +41,14 @@ type Actions = {
   onAuthorize: (server: string) => void;
 };
 
-/** A Subagent's work: live when the events were watched, loaded from its own stored conversation when they were not. */
+/** A Subagent's work: how far it got and what it said, which the Run's own stream carries; its calls are loaded from its stored conversation on request. */
 function SubagentView({ call, sessionId }: { call: ToolCall; sessionId: string }) {
   const [loaded, setLoaded] = useState<{ turns: Turn[] } | { error: string } | null>(null);
-
-  if (call.task) {
-    return (
-      <div className="subagent">
-        <div>
-          <strong>{call.task.description}</strong> <Status status={TASK_STATUS[call.task.status]} />
-        </div>
-        {call.task.text && <div className="text muted">{call.task.text}</div>}
-        {call.task.calls.map((c, i) => (
-          <details key={i} className="call inner">
-            <summary>
-              <KindBadge kind={c.kind} server={c.server} /> <code>{c.name}</code> <small className="muted">{short(c.args)}</small> <Status status={c.status} />
-            </summary>
-            <pre>{JSON.stringify(c.args, null, 2)}</pre>
-            {c.result !== undefined && <pre className="result">{clip(c.result)}</pre>}
-          </details>
-        ))}
-      </div>
-    );
-  }
 
   const load = async () => {
     try {
       const messages = await api.subagentHistory(sessionId, call.id);
-      setLoaded({ turns: fromHistory({ messages, form: null, interrupted: false }) });
+      setLoaded({ turns: toTurns(messages, { deltas: {}, needsAuth: [] }) });
     } catch (err) {
       setLoaded({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -76,6 +56,15 @@ function SubagentView({ call, sessionId }: { call: ToolCall; sessionId: string }
 
   return (
     <div className="subagent">
+      {call.task && (
+        <div>
+          <strong>{call.task.title}</strong> <Status status={TASK_STATUS[call.task.status]} />{" "}
+          <small className="muted">
+            已调用 {call.task.toolCount} 个工具{call.task.lastTool ? `，最近：${call.task.lastTool}` : ""}
+          </small>
+        </div>
+      )}
+      {call.task?.text && <div className="text muted">{call.task.text}</div>}
       {loaded === null && (
         <button type="button" onClick={load}>
           查看 Subagent 的过程

@@ -1,9 +1,11 @@
+import type { UIMessage } from "ai";
+
 // The shapes `lgagent serve` sends; see the HTTP section of the README.
 
 export type ToolKindName = "builtin" | "skill" | "mcp" | "subagent" | "form" | "unknown";
 export type KindInfo = { kind: ToolKindName; server?: string };
 
-/** `data` (base64) is only on a file sent from this page, which the engine has not yet given an id: its own bytes stand in for it. */
+/** `data` (base64) is only on a file sent from this page, which the engine has yet to give an id: its own bytes stand in for it. */
 export type AttachmentRef = { id: string; name: string; mime: string; size: number; data?: string };
 
 export type FormOption = { value: string };
@@ -14,14 +16,18 @@ export type FormField = {
   options: FormOption[];
   custom: boolean;
 };
-export type FormSpec = { form_id: string; fields: FormField[] };
 
-export type HistoryCall = { id: string; name: string; args: Record<string, unknown> } & KindInfo;
-export type HistoryMessage =
-  | { role: "user"; text: string; attachments?: AttachmentRef[] }
-  | { role: "assistant"; text: string; tool_calls: HistoryCall[]; blocked?: boolean }
-  | ({ role: "tool"; id: string; name: string; content: string; status: "success" | "error" } & KindInfo);
-export type History = { messages: HistoryMessage[]; form: FormSpec | null; interrupted: boolean };
+/** The stored conversation: the user's messages, each with the one message its Run made; `interrupted` says a Run left calls without a result. */
+export type History = { messages: UIMessage[]; interrupted: boolean };
+
+/** One `data-subagent` part: a Subagent's progress, small enough to be sent again on every change. */
+export type SubagentSnapshot = {
+  subtaskId: string;
+  title: string;
+  status: "running" | "completed" | "failed" | "stopped";
+  toolCount: number;
+  lastTool?: string;
+};
 
 export type SessionInfo = { id: string; title: string; created_at: string; updated_at: string; running: boolean };
 export type SessionPage = { sessions: SessionInfo[]; next_cursor: string | null };
@@ -38,6 +44,3 @@ export type NewMcpServer = {
 };
 
 export type OutgoingAttachment = { name: string; data: string };
-
-/** One frame of an SSE stream: `{"type": ..., "data": {...}}`. */
-export type WireEvent = { type: string; data: Record<string, any> };

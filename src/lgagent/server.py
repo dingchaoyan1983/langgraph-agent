@@ -1,22 +1,20 @@
 import argparse
 import asyncio
-import base64
 import html
 import json
 import logging
 import os
-from contextlib import aclosing
+import uuid
 from dataclasses import asdict
 from urllib.parse import quote
 
 import uvicorn
-from sse_starlette import EventSourceResponse
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from .attachments import Attachment, AttachmentNotFound, InvalidAttachment
+from .attachments import AttachmentNotFound, InvalidAttachment
 from .catalog import InvalidServer, NoPersonalServer, UnknownServer
 from .cli import DB_PATH, ROOT
 from .engine import (
@@ -26,7 +24,6 @@ from .engine import (
     InvalidUserId,
     NoPendingForm,
     NothingToResume,
-    RunInterrupted,
     SessionBusy,
     SessionNotFound,
     WrongUser,
@@ -36,7 +33,7 @@ from .mcp_config import ServerExists
 from .mcp_oauth import AuthFailed
 from .models import make_guard_model, make_model
 from .sessions import InvalidCursor
-from .wire import done, failed, interrupted, message_json, session_json, to_events
+from .ui_stream import BadMessage, encode, history, session_json, user_message
 
 
 class BadRequest(Exception):
@@ -59,6 +56,7 @@ _REFUSALS: dict[type[Exception], tuple[int, str | None]] = {
     NothingToResume: (409, "nothing to resume"),
     InvalidAnswer: (400, None),
     BadRequest: (400, None),
+    BadMessage: (400, None),  # its text is ours
     BodyTooLarge: (413, "the body is too large"),
     InvalidAttachment: (400, None),  # its text is ours
     AttachmentNotFound: (404, "not found"),
@@ -109,37 +107,23 @@ async def _json_body(request: Request, limit: int, *, optional: bool = False) ->
     return body
 
 
-async def _events(source):
-    started = False
-    try:
-        async with aclosing(source):
-            async for mode, chunk in source:
-                for event in to_events(mode, chunk):
-                    started = True
-                    yield event
-    except Exception as err:
-        # A refusal can only come before the first event; it must reach _sse as an exception then, and be an ordinary failure after.
-        if not started and isinstance(err, tuple(_REFUSALS)):
-            raise
-        yield interrupted() if isinstance(err, RunInterrupted) else failed(err)
-        return
-    yield done()
+async def _sse(source, message_id: str, *, empty_ok: bool = False) -> Response:
+    """Streams a Run. A refusal comes before its first frame, so it ends as an ordinary error response; any other failure is the last frame.
+    `empty_ok` says a Run with nothing to say is not a stream but a 204: what following a Session that has no Run is."""
+    lines = encode(message_id, source, refusals=tuple(_REFUSALS), empty_ok=empty_ok)
+    first = await anext(lines, None)
+    if first is None:
+        return Response(status_code=204)
 
-
-async def _sse(source) -> Response:
-    """Streams a Run. A refusal ends it as an ordinary error response, because it comes before the first event; any other failure comes as the last event."""
-    events = _events(source)
-    first = await anext(events)
-
-    async def frames():
+    async def body():
         try:
-            yield {"data": json.dumps(first)}
-            async for event in events:
-                yield {"data": json.dumps(event)}
+            yield first
+            async for line in lines:
+                yield line
         finally:
-            await events.aclose()  # the client may leave at any point
+            await lines.aclose()  # the client may leave at any point
 
-    return EventSourceResponse(frames())
+    return StreamingResponse(body(), media_type="text/event-stream", headers={"x-vercel-ai-ui-message-stream": "v1", "Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 def _page(status: int, text: str) -> Response:
@@ -159,20 +143,6 @@ def _guarded(handler):
             return _refuse(err)
 
     return wrapper
-
-
-def _files(items) -> list[Attachment]:
-    if not isinstance(items, list):
-        raise BadRequest("attachments must be a list")
-    files = []
-    for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("data"), str):
-            raise BadRequest("each attachment needs a name and base64 data")
-        try:
-            files.append(Attachment(item["name"], base64.b64decode(item["data"], validate=True)))
-        except ValueError:  # binascii.Error, or a character that is not ASCII at all
-            raise BadRequest(f"attachment {item['name']} is not valid base64") from None
-    return files
 
 
 def _content_disposition(kind: str, name: str) -> str:
@@ -245,56 +215,56 @@ def create_app(engine: Engine) -> Starlette:
         headers = {"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff", "X-Preview-Truncated": str(cut).lower()}
         return Response(data, media_type=stored.mime, headers=headers)
 
+    async def run_of(session_id: str, user_id: str, source, **options) -> Response:
+        """A Run of an existing Session, streamed under the name of the user message it answers."""
+        return await _sse(source, f"a-{await engine.anchor(session_id, user_id=user_id)}", **options)
+
     @own
-    async def history(request: Request, user_id: str) -> Response:
+    async def conversation(request: Request, user_id: str) -> Response:
         session_id = request.path_params["session_id"]
         messages = await engine.messages(session_id, user_id=user_id)
-        return JSONResponse(
-            {
-                "messages": [message_json(m) for m in messages],
-                "form": await engine.pending_form(session_id, user_id=user_id),
-                "interrupted": await engine.interrupted(session_id, user_id=user_id),
-            }
-        )
+        return JSONResponse({"messages": history(messages, session_id=session_id), "interrupted": await engine.interrupted(session_id, user_id=user_id)})
 
     @own
     async def subagent_history(request: Request, user_id: str) -> Response:
         params = request.path_params
         messages = await engine.subagent_messages(params["session_id"], params["subagent_id"], user_id=user_id)
-        return JSONResponse({"messages": [message_json(m) for m in messages]})
+        return JSONResponse({"messages": history(messages, session_id=params["session_id"])})
 
     @_guarded
     async def send(request: Request, user_id: str) -> Response:
-        body = await _json_body(request, body_limit)
-        text = body.get("text", "")
-        if not isinstance(text, str):
-            raise BadRequest("text must be a string")
-        files = _files(body.get("attachments", []))
+        text, files = user_message(await _json_body(request, body_limit))
         if not text.strip() and not files:
             raise BadRequest("text or attachments are required")
-        return await _sse(engine.send(request.path_params["session_id"], text, user_id=user_id, attachments=files))
+        user_message_id = uuid.uuid4().hex
+        source = engine.send(request.path_params["session_id"], text, user_id=user_id, attachments=files, message_id=user_message_id)
+        return await _sse(source, f"a-{user_message_id}")
 
     @own
     async def resume(request: Request, user_id: str) -> Response:
-        return await _sse(engine.resume(request.path_params["session_id"], user_id=user_id))
+        session_id = request.path_params["session_id"]
+        return await run_of(session_id, user_id, engine.resume(session_id, user_id=user_id))
 
     @own
     async def reply(request: Request, user_id: str) -> Response:
         answer = (await _json_body(request, SMALL_BODY)).get("answer")
         if not isinstance(answer, dict):
             raise BadRequest("answer must be a JSON object")
-        return await _sse(engine.reply(request.path_params["session_id"], answer, user_id=user_id))
+        session_id = request.path_params["session_id"]
+        return await run_of(session_id, user_id, engine.reply(session_id, answer, user_id=user_id))
 
     @own
     async def cancel_form(request: Request, user_id: str) -> Response:
         message = (await _json_body(request, SMALL_BODY, optional=True)).get("message")
         if message is not None and not isinstance(message, str):
             raise BadRequest("message must be a string")
-        return await _sse(engine.cancel(request.path_params["session_id"], message, user_id=user_id))
+        session_id = request.path_params["session_id"]
+        return await run_of(session_id, user_id, engine.cancel(session_id, message, user_id=user_id))
 
     @own
     async def follow(request: Request, user_id: str) -> Response:
-        return await _sse(engine.subscribe(request.path_params["session_id"], user_id=user_id))
+        session_id = request.path_params["session_id"]
+        return await run_of(session_id, user_id, engine.subscribe(session_id, user_id=user_id), empty_ok=True)
 
     @_guarded
     async def mcp_list(request: Request, user_id: str) -> Response:
@@ -346,7 +316,7 @@ def create_app(engine: Engine) -> Starlette:
             Route("/sessions", list_sessions, methods=["GET"]),
             Route("/sessions/{session_id}", delete_session, methods=["DELETE"]),
             Route("/sessions/{session_id}/interrupt", interrupt, methods=["POST"]),
-            Route("/sessions/{session_id}/messages", history, methods=["GET"]),
+            Route("/sessions/{session_id}/messages", conversation, methods=["GET"]),
             Route("/sessions/{session_id}/attachments/{attachment_id}", download, methods=["GET"]),
             Route("/sessions/{session_id}/attachments/{attachment_id}/preview", preview, methods=["GET"]),
             Route("/sessions/{session_id}/messages", send, methods=["POST"]),

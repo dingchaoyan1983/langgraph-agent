@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { Api } from "./core/api.ts";
 import { Chat } from "./core/chat.ts";
+import { chatLink } from "./core/transport.ts";
 
 const USER_KEY = "lgagent.playground.user";
 
@@ -18,5 +19,7 @@ export const chat = new Chat(api, {
     localStorage.setItem(USER_KEY, next);
   },
 });
+
+export const link = chatLink(api);
 
 export const useChatState = () => useSyncExternalStore(chat.subscribe, chat.getState);

@@ -2,7 +2,7 @@
 name = "lgagent"
 version = "0.1.0"
 description = "LangGraph PoC of the bv-agent engine: messages, Forms and Subagents"
-requires-python = ">=3.12,<3.14"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "langgraph>=1.2",
     "langgraph-checkpoint-sqlite>=3.1",
@@ -12,7 +12,7 @@ dependencies = [
     "mcp>=1.30,<2",
     "starlette>=1.0",
     "uvicorn>=0.40",
-    "sse-starlette>=3.0",
+    "ai-sdk-stream-python==0.4.1",
 ]
 
 [project.scripts]

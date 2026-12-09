@@ -1,10 +1,10 @@
-import type { AttachmentRef, FormField, History, KindInfo, WireEvent } from "./types.ts";
+import type { FileUIPart, UIMessage } from "ai";
+import type { AttachmentRef, FormField, KindInfo, SubagentSnapshot } from "./types.ts";
 
 export type CallStatus = "running" | "done" | "error" | "stopped";
 
-/** What a Subagent's own tool call looked like; the events carry no id for it, so a result finds its call by name. */
-export type TaskCall = { name: string; args: Record<string, unknown>; status: CallStatus; result?: string } & KindInfo;
-export type Task = { description: string; status: "running" | "finished" | "failed" | "stopped"; text: string; calls: TaskCall[] };
+/** A Subagent's progress: the snapshot in its message, and the words that came live, which no message holds. */
+export type Task = { title: string; status: "running" | "finished" | "failed" | "stopped"; text: string; toolCount: number; lastTool?: string };
 export type FormState = { fields: FormField[]; state: "pending" | "answered" | "cancelled" };
 
 export type ToolCall = {
@@ -13,7 +13,7 @@ export type ToolCall = {
   args: Record<string, unknown>;
   status: CallStatus;
   result?: string;
-  /** The Subagent's work, when this call is a `Task` and its events were seen live. */
+  /** The Subagent's work, when this call is a `Task` whose progress was seen live. */
   task?: Task;
   /** The question, when this call is an `AskForm`. */
   form?: FormState;
@@ -24,183 +24,95 @@ export type UserTurn = { type: "user"; text: string; attachments: AttachmentRef[
 export type AssistantTurn = {
   type: "assistant";
   blocks: Block[];
-  end?: "done" | "interrupted" | "error";
+  end?: "interrupted" | "error";
   error?: string;
   /** MCP servers the user has to authorize before a Run can use them. */
   needsAuth: string[];
 };
 export type Turn = UserTurn | AssistantTurn;
 
-const blank = (): AssistantTurn => ({ type: "assistant", blocks: [], needsAuth: [] });
+/** What the page knows about the last Run that its messages do not say. */
+export type View = {
+  /** How the Run ended, when it did not simply end. */
+  end?: "interrupted" | "error";
+  error?: string;
+  /** What Subagents said while the Run was going, by Subagent id. */
+  deltas: Record<string, string>;
+  needsAuth: string[];
+};
 
-function kindOf(source: KindInfo): KindInfo {
-  return { kind: source.kind, ...(source.server ? { server: source.server } : {}) };
-}
+const TASK_STATUS = { running: "running", completed: "finished", failed: "failed", stopped: "stopped" } as const;
+const UNKNOWN: KindInfo = { kind: "unknown" };
 
-/** A stopped Run leaves calls without a result: they read as stopped rather than running for ever, and run again when the Run is resumed. */
-function flip(turn: AssistantTurn, from: "running" | "stopped", to: "running" | "stopped"): void {
-  for (const block of turn.blocks) {
-    if (block.type !== "tool") continue;
-    const { call } = block;
-    if (call.status === from) call.status = to;
-    if (call.task?.status === from) call.task.status = to;
-    for (const inner of call.task?.calls ?? []) if (inner.status === from) inner.status = to;
+type ToolPart = { type: string; toolCallId: string; state: string; input?: unknown; output?: unknown; errorText?: string; callProviderMetadata?: Record<string, any> };
+const isTool = (part: { type: string }): part is ToolPart => part.type.startsWith("tool-");
+
+function callOf(part: ToolPart, tasks: Map<string, SubagentSnapshot>, deltas: View["deltas"]): ToolCall {
+  const name = part.type.slice("tool-".length);
+  const args = (part.input ?? {}) as Record<string, unknown>;
+  const failed = part.state === "output-error";
+  const done = part.state === "output-available";
+  const call: ToolCall = {
+    id: part.toolCallId,
+    name,
+    args,
+    status: failed ? "error" : done ? "done" : "running",
+    ...((part.callProviderMetadata?.lgagent as KindInfo | undefined) ?? UNKNOWN),
+  };
+  if (done) call.result = typeof part.output === "string" ? part.output : JSON.stringify(part.output);
+  if (failed) call.result = part.errorText;
+  if (name === "AskForm") {
+    const fields = ((args.fields as Partial<FormField>[] | undefined) ?? []).map((f) => ({ key: "", type: "string" as const, label: "", options: [], custom: false, ...f }));
+    call.form = { fields, state: done ? "answered" : failed ? "cancelled" : "pending" };
   }
+  const task = tasks.get(part.toolCallId);
+  if (task) call.task = { title: task.title, status: TASK_STATUS[task.status], text: deltas[part.toolCallId] ?? "", toolCount: task.toolCount, lastTool: task.lastTool };
+  return call;
 }
 
-function findCall(turns: Turn[], id: string): ToolCall | undefined {
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i];
-    if (turn.type !== "assistant") continue;
-    for (const block of turn.blocks) if (block.type === "tool" && block.call.id === id) return block.call;
+function fileRef(part: FileUIPart): AttachmentRef {
+  const name = part.filename ?? "file";
+  if (part.url.startsWith("data:")) {
+    const data = part.url.slice(part.url.indexOf(",") + 1);
+    return { id: "", name, mime: part.mediaType, size: Math.floor((data.length * 3) / 4), data };
   }
-  return undefined;
+  const meta = (part.providerMetadata?.lgagent ?? {}) as { id?: string; size?: number };
+  return { id: meta.id ?? "", name, mime: part.mediaType, size: meta.size ?? 0 };
 }
 
-/** The turns of a stored conversation. Tool results are put into the calls they answer. */
-export function fromHistory(history: History): Turn[] {
-  const turns: Turn[] = [];
-  for (const message of history.messages) {
-    if (message.role === "user") {
-      turns.push({ type: "user", text: message.text, attachments: message.attachments ?? [] });
-    } else if (message.role === "assistant") {
-      let turn = turns[turns.length - 1];
-      if (turn?.type !== "assistant") turns.push((turn = blank()));
-      if (message.text) turn.blocks.push({ type: "text", text: message.text, ...(message.blocked ? { blocked: true as const } : {}) });
-      for (const call of message.tool_calls) {
-        turn.blocks.push({ type: "tool", call: { id: call.id, name: call.name, args: call.args, status: "running", ...kindOf(call) } });
-      }
-    } else {
-      const call = findCall(turns, message.id);
-      if (call) Object.assign(call, { status: message.status === "error" ? "error" : "done", result: message.content });
+function assistantTurn(message: UIMessage, view: View): AssistantTurn {
+  // A Subagent's snapshot is a part of its own: the last one of an id is where it stands.
+  const tasks = new Map<string, SubagentSnapshot>();
+  for (const part of message.parts) if (part.type === "data-subagent") tasks.set((part as { id?: string }).id ?? "", (part as { data: SubagentSnapshot }).data);
+  const blocks: Block[] = [];
+  let blocked = false;
+  for (const part of message.parts) {
+    if (part.type === "data-topic-blocked") blocked = true;
+    else if (part.type === "text") {
+      if (part.text) blocks.push({ type: "text", text: part.text, ...(blocked ? { blocked: true as const } : {}) });
+      blocked = false;
+    } else if (isTool(part)) blocks.push({ type: "tool", call: callOf(part, tasks, view.deltas) });
+  }
+  return { type: "assistant", blocks, needsAuth: [] };
+}
+
+/** A conversation as the page shows it. What `view` says belongs to the last Run: a Run that was cut short leaves its running calls stopped. */
+export function toTurns(messages: UIMessage[], view: View): Turn[] {
+  const turns = messages.map((message): Turn => {
+    if (message.role !== "user") return assistantTurn(message, view);
+    const text = message.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("");
+    return { type: "user", text, attachments: message.parts.flatMap((p) => (p.type === "file" ? [fileRef(p)] : [])) };
+  });
+  const last = turns.at(-1);
+  if (last?.type === "assistant") {
+    last.needsAuth = view.needsAuth;
+    if (view.end) {
+      last.end = view.end;
+      last.error = view.error;
+      for (const block of last.blocks) if (block.type === "tool" && block.call.status === "running") block.call.status = "stopped";
     }
-  }
-  if (history.form) {
-    const call = findCall(turns, history.form.form_id);
-    if (call) call.form = { fields: history.form.fields, state: "pending" };
-  }
-  const tail = turns[turns.length - 1];
-  if (history.interrupted && tail?.type === "assistant") {
-    tail.end = "interrupted";
-    flip(tail, "running", "stopped");
   }
   return turns;
-}
-
-function apply(turn: AssistantTurn, event: WireEvent): void {
-  const d = event.data;
-  const own = (): ToolCall | undefined => findCall([turn], d.id);
-  if (!event.type.startsWith("run.")) {
-    if (turn.end === "interrupted") flip(turn, "stopped", "running");
-    delete turn.end;
-  }
-  switch (event.type) {
-    case "topic.blocked":
-      turn.blocks.push({ type: "text", text: d.text, blocked: true });
-      break;
-    case "text.delta": {
-      const tail = turn.blocks[turn.blocks.length - 1];
-      if (tail?.type === "text") tail.text += d.text;
-      else turn.blocks.push({ type: "text", text: d.text });
-      break;
-    }
-    case "tool.call":
-      if (!own()) turn.blocks.push({ type: "tool", call: { id: d.id, name: d.name, args: d.args, status: "running", ...kindOf(d as KindInfo) } });
-      break;
-    case "tool.result": {
-      const call = own();
-      if (call) Object.assign(call, { status: d.status === "error" ? "error" : "done", result: d.content });
-      break;
-    }
-    case "task.started": {
-      const call = own();
-      if (call) call.task = { description: d.description, status: "running", text: "", calls: [] };
-      break;
-    }
-    case "task.delta": {
-      const task = own()?.task;
-      if (task) task.text += d.text;
-      break;
-    }
-    case "task.tool_call":
-      own()?.task?.calls.push({ name: d.name, args: d.args, status: "running", ...kindOf(d as KindInfo) });
-      break;
-    case "task.tool_result": {
-      // shortcut: a Subagent's calls have no id, so a result goes to the earliest running call of that name; parallel calls of one name may swap results, until the engine sends ids.
-      const call = own()?.task?.calls.find((c) => c.name === d.name && c.status === "running");
-      if (call) Object.assign(call, { status: "done", result: d.content });
-      break;
-    }
-    case "task.finished":
-    case "task.failed": {
-      const task = own()?.task;
-      if (task) task.status = event.type === "task.finished" ? "finished" : "failed";
-      break;
-    }
-    case "task.stopped": {
-      const task = own()?.task;
-      if (task) {
-        task.status = "stopped";
-        for (const inner of task.calls) if (inner.status === "running") inner.status = "stopped";
-      }
-      break;
-    }
-    case "form.requested": {
-      const call = findCall([turn], d.form_id);
-      if (call) call.form = { fields: d.fields, state: "pending" };
-      break;
-    }
-    case "mcp.needs_auth":
-      if (!turn.needsAuth.includes(d.server)) turn.needsAuth.push(d.server);
-      break;
-    case "run.done":
-      turn.end = "done";
-      break;
-    case "run.interrupted":
-      turn.end = "interrupted";
-      flip(turn, "running", "stopped");
-      break;
-    case "run.error":
-      turn.end = "error";
-      turn.error = d.error;
-      break;
-  }
-}
-
-/** The turns after one more event of a Run. The Run goes on in the assistant turn that is last, or starts one after the user's. */
-export function applyEvent(turns: Turn[], event: WireEvent): Turn[] {
-  const tail = turns[turns.length - 1];
-  const continuing = tail?.type === "assistant";
-  const turn = continuing ? structuredClone(tail) : blank();
-  apply(turn, event);
-  return continuing ? [...turns.slice(0, -1), turn] : [...turns, turn];
-}
-
-/** Whether a Run that ended early left calls without a result, which `resume` can finish: what the engine reports as `interrupted`. */
-export function leftUnanswered(turns: Turn[]): boolean {
-  const last = turns[turns.length - 1];
-  if (last?.type !== "assistant" || (last.end !== "interrupted" && last.end !== "error") || pendingForm(turns)) return false;
-  return last.blocks.some((b) => b.type === "tool" && (b.call.status === "stopped" || b.call.status === "running"));
-}
-
-/** The question the user has yet to answer, if any. */
-export function pendingForm(turns: Turn[]): { callId: string; fields: FormField[] } | undefined {
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i];
-    if (turn.type !== "assistant") continue;
-    for (const block of turn.blocks) {
-      if (block.type === "tool" && block.call.form?.state === "pending") return { callId: block.call.id, fields: block.call.form.fields };
-    }
-  }
-  return undefined;
-}
-
-/** Records what the user did with a form, so it stops asking. */
-export function markForm(turns: Turn[], callId: string, state: "answered" | "cancelled"): Turn[] {
-  const copy = structuredClone(turns);
-  const call = findCall(copy, callId);
-  if (call?.form) call.form.state = state;
-  return copy;
 }
 
 /** What to tell the user about a Run that ended in an error. */

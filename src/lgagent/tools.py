@@ -8,13 +8,7 @@ from pydantic import BaseModel, Field
 from .forms import FormField
 
 
-@tool
-def add(a: int, b: int) -> int:
-    """Add two integers."""
-    return a + b
-
-
-TOOLS = [add]
+TOOLS = []
 TOOL_TIMEOUT = 120.0
 
 

@@ -85,8 +85,10 @@ _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 class _Run:
     """One in-flight Run. It buffers its events, so any number of subscribers can follow it from its start."""
 
-    def __init__(self, user_id: str):
+    def __init__(self, user_id: str, carried: list | None = None):
         self.user_id = user_id
+        # What a Run that goes on in an earlier reply (an answered Form, a resume) found already stored, so a late follower can be told it too.
+        self.carried = carried
         # shortcut: a Run keeps every event, token chunks included, until it ends; cap or drop old chunks if Runs get long.
         self.items: list[tuple] = []
         self.finished = False
@@ -287,6 +289,12 @@ class Engine:
         last_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
         return [{**c, "kind": kind_of_call(last_ai, c)} for c in (last_ai.tool_calls if last_ai else []) if c["id"] not in answered]
 
+    async def anchor(self, session_id: str, *, user_id: str) -> str | None:
+        """The id of the user message the Session's latest Run answers: what that Run's reply is named after."""
+        await self._check_user(session_id, user_id)
+        users = [m for m in await self._messages(session_id) if isinstance(m, HumanMessage)]
+        return users[-1].id if users else None
+
     async def interrupted(self, session_id: str, *, user_id: str) -> bool:
         await self._check_user(session_id, user_id)
         return session_id not in self._runs and bool(await self._unanswered_calls(session_id))
@@ -424,14 +432,18 @@ class Engine:
             await self._graph.aupdate_state(self._config(session_id), {"messages": [RemoveMessage(id=last.id)]}, as_node="guard")
 
     async def subscribe(self, session_id: str, *, user_id: str) -> AsyncIterator[tuple]:
-        """Follow the Session's in-flight Run from its start; yields nothing when no Run is in flight."""
+        """Follow the Session's in-flight Run from its start; yields nothing when no Run is in flight.
+        A Run that goes on in an earlier reply (an answered Form, a resume) is preceded by `("history", messages)`: what was stored when it began.
+        Without it a follower would read results of calls it was never told of."""
         await self._check_user(session_id, user_id)
         run = self._runs.get(session_id)
         if run:
+            if run.carried:
+                yield ("history", run.carried)
             async for item in run.follow():
                 yield item
 
-    def send(self, session_id: str, text: str, *, user_id: str, attachments: Sequence[Attachment] = ()) -> AsyncIterator[tuple]:
+    def send(self, session_id: str, text: str, *, user_id: str, attachments: Sequence[Attachment] = (), message_id: str | None = None) -> AsyncIterator[tuple]:
         """Start a Run with a user message, which may bring files along. A file the engine will not take raises InvalidAttachment, before anything is stored."""
         checked: list[tuple[str, str, bytes]] = []
 
@@ -446,7 +458,7 @@ class Engine:
             await self._abandon(session_id)
             await self._drop_unchecked(session_id)
             refs = [reference(await self._attachments.add(session_id, name, mime, data), name, mime, len(data)) for name, mime, data in checked]
-            message = HumanMessage(text, additional_kwargs={"attachments": refs} if refs else {})
+            message = HumanMessage(text, id=message_id, additional_kwargs={"attachments": refs} if refs else {})
             return {"messages": [message], "user_id": user_id}
 
         title = make_title(text) or (make_title(clean_name(attachments[0].name)) if attachments else "")
@@ -462,7 +474,7 @@ class Engine:
                 await self._saver.adelete_thread(subagent_thread(session_id, call["id"]))
             return None
 
-        return self._run(session_id, user_id, build)
+        return self._run(session_id, user_id, build, continues=True)
 
     def reply(self, session_id: str, answer: dict, *, user_id: str) -> AsyncIterator[tuple]:
         async def build():
@@ -470,14 +482,14 @@ class Engine:
             fields = [FormField.model_validate(f) for f in form["fields"]]
             return Command(resume={"answer": validate_answer(fields, answer)})
 
-        return self._run(session_id, user_id, build)
+        return self._run(session_id, user_id, build, continues=True)
 
     def cancel(self, session_id: str, message: str | None = None, *, user_id: str) -> AsyncIterator[tuple]:
         async def build():
             await self._require_form(session_id)
             return Command(resume={"cancelled": message or "User cancelled this question"})
 
-        return self._run(session_id, user_id, build)
+        return self._run(session_id, user_id, build, continues=True)
 
     async def _require_form(self, session_id: str) -> dict:
         form = await self._pending_form(session_id)
@@ -493,9 +505,11 @@ class Engine:
         build: Callable[[], Awaitable[object]],
         title: str | None = None,
         precheck: Callable[[], None] | None = None,
+        continues: bool = False,
     ) -> AsyncIterator[tuple]:
         # Before the Run is registered: a stranger must neither hold the Session busy nor learn that it is.
         await self._check_user(session_id, user_id)
+        carried = await self._messages(session_id) if continues else None
         if precheck:  # before the claim, so that a refused first message does not start a Session
             precheck()
         # Only a message may start a Session; the claim also settles who wins when two users pick the same new id at once.
@@ -504,7 +518,7 @@ class Engine:
             raise WrongUser(session_id)
         if session_id in self._runs:
             raise SessionBusy(session_id)
-        run = self._runs[session_id] = _Run(user_id)
+        run = self._runs[session_id] = _Run(user_id, carried)
         run.task = asyncio.create_task(self._drive(session_id, user_id, run, build))
         async for item in run.follow():
             yield item

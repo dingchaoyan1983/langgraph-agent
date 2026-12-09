@@ -1,4 +1,4 @@
-import json
+﻿import json
 from contextlib import asynccontextmanager
 
 import httpx
@@ -17,5 +17,17 @@ async def serving(db, model, user="alice", **engine_args):
 
 
 def frames(response) -> list[dict]:
-    """The events of a finished SSE response."""
-    return [json.loads(line.removeprefix("data:")) for line in response.text.splitlines() if line.startswith("data:")]
+    """The frames of a finished stream; the closing `[DONE]` is not one."""
+    return [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ") and "[DONE]" not in line]
+
+
+def types(response) -> list[str]:
+    """What the frames say, leaving out the ones that only open and close parts and steps."""
+    return [f["type"] for f in frames(response) if f["type"] not in ("start-step", "finish-step", "text-start", "text-end")]
+
+
+def user_message(text: str = "", *files: dict) -> dict:
+    """The body of a message as `useChat` sends it: the last user message, whose parts are its text and its files ({"name", "data": base64})."""
+    parts = [{"type": "text", "text": text}] if text else []
+    parts += [{"type": "file", "url": f"data:{f.get('mime', 'text/plain')};base64,{f['data']}", "filename": f["name"]} for f in files]
+    return {"messages": [{"id": "u1", "role": "user", "parts": parts}]}
