@@ -1,6 +1,4 @@
-import { useState } from "react";
-import { api } from "../useChat.ts";
-import { errorText, toTurns, type AssistantTurn, type Block, type ToolCall, type Turn } from "../core/transcript.ts";
+import { errorText, type AssistantTurn, type Block, type Task, type ToolCall, type Turn } from "../core/transcript.ts";
 import { AttachmentChips } from "./Attachments.tsx";
 import { FormCard } from "./FormCard.tsx";
 import { KindBadge } from "./KindBadge.tsx";
@@ -41,53 +39,19 @@ type Actions = {
   onAuthorize: (server: string) => void;
 };
 
-/** A Subagent's work: how far it got and what it said, which the Run's own stream carries; its calls are loaded from its stored conversation on request. */
-function SubagentView({ call, sessionId }: { call: ToolCall; sessionId: string }) {
-  const [loaded, setLoaded] = useState<{ turns: Turn[] } | { error: string } | null>(null);
-
-  const load = async () => {
-    try {
-      const messages = await api.subagentHistory(sessionId, call.id);
-      setLoaded({ turns: toTurns(messages, { deltas: {}, needsAuth: [] }) });
-    } catch (err) {
-      setLoaded({ error: err instanceof Error ? err.message : String(err) });
-    }
-  };
-
+/** A Subagent's work: how far it got, and what it said and called as the Run's stream brought it. Once the Run is over and the page reloaded, only the call's own result is left. */
+function SubagentView({ task }: { task: Task }) {
   return (
     <div className="subagent">
-      {call.task && (
-        <div>
-          <strong>{call.task.title}</strong> <Status status={TASK_STATUS[call.task.status]} />{" "}
-          <small className="muted">
-            已调用 {call.task.toolCount} 个工具{call.task.lastTool ? `，最近：${call.task.lastTool}` : ""}
-          </small>
-        </div>
-      )}
-      {call.task?.text && <div className="text muted">{call.task.text}</div>}
-      {loaded === null && (
-        <button type="button" onClick={load}>
-          查看 Subagent 的过程
-        </button>
-      )}
-      {loaded && "error" in loaded && <p role="alert">{loaded.error}</p>}
-      {loaded && "turns" in loaded && <ReadOnly turns={loaded.turns} />}
-    </div>
-  );
-}
-
-function ReadOnly({ turns }: { turns: Turn[] }) {
-  return (
-    <div className="readonly">
-      {turns.map((turn, i) =>
-        turn.type === "user" ? (
-          <div key={i} className="muted">
-            任务：{turn.text}
-          </div>
-        ) : (
-          turn.blocks.map((block, j) => <BlockView key={`${i}-${j}`} block={block} actions={null} />)
-        ),
-      )}
+      <div>
+        <strong>{task.title}</strong> <Status status={TASK_STATUS[task.status]} />{" "}
+        <small className="muted">
+          ??? {task.toolCount} ???{task.lastTool ? `????${task.lastTool}` : ""}
+        </small>
+      </div>
+      {task.blocks.map((block, i) => (
+        <BlockView key={i} block={block} actions={null} />
+      ))}
     </div>
   );
 }
@@ -99,7 +63,7 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
       <summary>
         <KindBadge kind={call.kind} server={call.server} /> <code>{call.name}</code> <small className="muted">{short(call.args)}</small> <Status status={label(call)} />
       </summary>
-      {call.kind === "subagent" && actions && <SubagentView call={call} sessionId={actions.sessionId} />}
+      {call.task && <SubagentView task={call.task} />}
       {call.form && actions && (
         <FormCard
           callId={call.id}

@@ -418,12 +418,6 @@ main header h2 {
   padding-left: 8px;
 }
 
-.readonly {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .form-card {
   margin: 6px 0;
   border: 1px solid #fdba74;

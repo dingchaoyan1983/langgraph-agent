@@ -177,22 +177,29 @@ describe("Conversation", () => {
     expect(page.onStop).toHaveBeenCalledOnce();
   });
 
-  it("shows a Subagent's progress and what it said", async () => {
+  it("shows a Subagent's progress, what it said and each call it made, as they come", async () => {
     mount(() =>
       sse(
         start,
         { type: "tool-input-available", toolCallId: "c1", toolName: "Task", input: { description: "dig", prompt: "p" }, providerMetadata: { lgagent: { kind: "subagent" } } },
         { type: "data-subagent", id: "c1", data: { subtaskId: "c1", title: "dig", status: "running", toolCount: 0 } },
-        { type: "data-subagent-delta", transient: true, data: { subtaskId: "c1", text: "found " } },
-        { type: "data-subagent-delta", transient: true, data: { subtaskId: "c1", text: "it" } },
-        { type: "data-subagent", id: "c1", data: { subtaskId: "c1", title: "dig", status: "completed", toolCount: 2, lastTool: "grep" } },
+        { type: "data-subagent-delta", transient: true, data: { subtaskId: "c1", text: "look" } },
+        { type: "data-subagent-delta", transient: true, data: { subtaskId: "c1", text: "ing " } },
+        { type: "data-subagent-call", transient: true, data: { subtaskId: "c1", callId: "k1", name: "grep", args: { q: "x" }, kind: "builtin" } },
+        { type: "data-subagent", id: "c1", data: { subtaskId: "c1", title: "dig", status: "running", toolCount: 1, lastTool: "grep" } },
+        { type: "data-subagent-result", transient: true, data: { subtaskId: "c1", callId: "k1", content: "3 hits", status: "success" } },
+        { type: "data-subagent-delta", transient: true, data: { subtaskId: "c1", text: "found it" } },
+        { type: "data-subagent", id: "c1", data: { subtaskId: "c1", title: "dig", status: "completed", toolCount: 1, lastTool: "grep" } },
         finish,
       ),
     );
     say("go");
-    expect(await screen.findByText("found it")).toBeTruthy();
-    expect(screen.getByText("dig")).toBeTruthy();
-    expect(screen.getByText("已调用 2 个工具，最近：grep")).toBeTruthy();
+    expect(await screen.findByText("looking")).toBeTruthy();
+    expect(screen.getByText("found it")).toBeTruthy();
+    expect(screen.getByText("grep")).toBeTruthy();
+    expect(screen.getByText("3 hits")).toBeTruthy();
+    expect(screen.getByText("??? 1 ???????grep")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "?? Subagent ???" })).toBeNull();
   });
 
   it("tells the user which MCP server needs authorization, and sends them to it", async () => {

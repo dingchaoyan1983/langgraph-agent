@@ -70,8 +70,7 @@ describe("Api", () => {
   it("reads a stored conversation as messages", async () => {
     const { api, calls } = fakeFetch(() => json({ messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] }], interrupted: true }));
     expect(await api.history("s1")).toMatchObject({ messages: [{ id: "u1" }], interrupted: true });
-    expect(await api.subagentHistory("s1", "call 1")).toHaveLength(1);
-    expect(calls.map((c) => c.url)).toEqual(["/sessions/s1/messages", "/sessions/s1/subagents/call%201/messages"]);
+    expect(calls.map((c) => c.url)).toEqual(["/sessions/s1/messages"]);
   });
 
   it("lends the chat its fetch and its user, so the chat's requests are the page's own", async () => {

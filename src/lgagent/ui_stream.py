@@ -13,7 +13,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 
 from .attachments import Attachment
 from .engine import RunInterrupted
-from .events import MCP_NEEDS_AUTH, TASK_DELTA, TASK_FAILED, TASK_FINISHED, TASK_STARTED, TASK_STOPPED, TASK_TOOL_CALL, TOPIC_BLOCKED
+from .events import MCP_NEEDS_AUTH, TASK_DELTA, TASK_FAILED, TASK_FINISHED, TASK_STARTED, TASK_STOPPED, TASK_TOOL_CALL, TASK_TOOL_RESULT, TOPIC_BLOCKED
 from .sessions import SessionInfo
 from .tools import kind_of_call
 
@@ -117,6 +117,8 @@ class RunStream(StreamContext):
             await self.write_data("mcp-needs-auth", {"server": chunk["server"]}, transient=True)
         elif name == TASK_DELTA:
             await self.write_data("subagent-delta", {"subtaskId": chunk["id"], "text": chunk["text"]}, transient=True)
+        elif name == TASK_TOOL_RESULT:
+            await self.write_data("subagent-result", {"subtaskId": chunk["id"], "callId": chunk["call_id"], "content": chunk["content"], "status": chunk["status"]}, transient=True)
         elif name in TASK_STATUS:
             task = self.tasks.setdefault(chunk["id"], {"subtaskId": chunk["id"], "title": "", "toolCount": 0})
             if name == TASK_STARTED:
@@ -124,6 +126,8 @@ class RunStream(StreamContext):
             elif name == TASK_TOOL_CALL:
                 task["toolCount"] += 1
                 task["lastTool"] = chunk["name"]
+                call = {"subtaskId": chunk["id"], "callId": chunk["call_id"], "name": chunk["name"], "args": chunk["args"], "kind": chunk["kind"]}
+                await self.write_data("subagent-call", {**call, **({"server": chunk["server"]} if "server" in chunk else {})}, transient=True)
             task["status"] = TASK_STATUS[name]
             await self.write_data("subagent", dict(task), id=chunk["id"])
 

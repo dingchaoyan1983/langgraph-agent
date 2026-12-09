@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { HttpError } from "../core/api.ts";
 import { mimeOf } from "../core/attachments.ts";
 import type { Opened } from "../core/chat.ts";
-import { toTurns, type View } from "../core/transcript.ts";
+import { addWork, toTurns, type View, type Work } from "../core/transcript.ts";
 import type { chatLink } from "../core/transport.ts";
 import type { OutgoingAttachment } from "../core/types.ts";
 import { Composer } from "./Composer.tsx";
@@ -28,7 +28,7 @@ type Props = {
 
 /** One open Session: `useChat` holds its messages and talks to the engine, and this shows them. It is made anew for every Session opened. */
 export function Conversation({ session, title, link, onStop, onRunning, onRunEnded, loadInterrupted, onAuthorize }: Props) {
-  const [deltas, setDeltas] = useState<Record<string, string>>({});
+  const [work, setWork] = useState<Work>({});
   const [needsAuth, setNeedsAuth] = useState<string[]>([]);
   const [outcome, setOutcome] = useState<Pick<View, "end" | "error">>(session.history.interrupted ? { end: "interrupted" } : {});
   const [resumable, setResumable] = useState(session.history.interrupted);
@@ -46,9 +46,9 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
     resume: session.running,
     sendAutomaticallyWhen: link.shouldSend,
     onData: (part: any) => {
-      if (part.type === "data-subagent-delta") setDeltas((d) => ({ ...d, [part.data.subtaskId]: (d[part.data.subtaskId] ?? "") + part.data.text }));
-      // A Run that is followed from its start says the Subagent's start again: its words start over too.
-      else if (part.type === "data-subagent" && part.data.status === "running" && part.data.toolCount === 0) setDeltas(({ [part.data.subtaskId]: _gone, ...rest }) => rest);
+      if (part.type.startsWith("data-subagent-")) setWork((w) => addWork(w, part));
+      // A Run that is followed from its start says the Subagent's start again: its work starts over too.
+      else if (part.type === "data-subagent" && part.data.status === "running" && part.data.toolCount === 0) setWork(({ [part.data.subtaskId]: _gone, ...rest }) => rest);
       else if (part.type === "data-mcp-needs-auth") setNeedsAuth((list) => (list.includes(part.data.server) ? list : [...list, part.data.server]));
     },
     onFinish: ({ isError, finishReason }) => {
@@ -78,7 +78,7 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
     return () => onRunning(false);
   }, [running]);
 
-  const turns = toTurns(messages, { ...outcome, deltas, needsAuth });
+  const turns = toTurns(messages, { ...outcome, work, needsAuth });
   useEffect(() => {
     const el = transcript.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
@@ -88,7 +88,7 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
     setNotice(null);
     setOutcome({});
     setResumable(false);
-    setDeltas({});
+    setWork({});
     setNeedsAuth([]);
   };
 

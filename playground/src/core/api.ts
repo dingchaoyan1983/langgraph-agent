@@ -63,10 +63,6 @@ export class Api {
     return this.json(`/sessions/${id}/messages`);
   }
 
-  async subagentHistory(id: string, subagentId: string): Promise<History["messages"]> {
-    return (await this.json<{ messages: History["messages"] }>(`/sessions/${id}/subagents/${encodeURIComponent(subagentId)}/messages`)).messages;
-  }
-
   async interrupt(id: string): Promise<void> {
     await this.request(`/sessions/${id}/interrupt`, { method: "POST" });
   }

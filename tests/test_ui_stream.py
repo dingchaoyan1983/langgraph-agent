@@ -119,13 +119,13 @@ async def test_a_server_that_needs_authorization_is_a_transient_notice():
     assert frames[1] == {"type": "data-mcp-needs-auth", "data": {"server": "demo"}, "transient": True}
 
 
-async def test_a_subagent_is_a_small_snapshot_that_grows_and_its_words_are_streamed_apart():
+async def test_a_subagent_is_a_small_snapshot_that_grows_and_its_work_is_streamed_apart():
     frames = await run(
         update("agent", calls(("t1", "Task", {"description": "look", "prompt": "p"}))),
         custom(event="task.started", id="t1", description="look"),
         custom(event="task.delta", id="t1", text="rea"),
-        custom(event="task.tool_call", id="t1", name="add", args={}, kind="builtin"),
-        custom(event="task.tool_result", id="t1", name="add", content="9", kind="builtin"),
+        custom(event="task.tool_call", id="t1", call_id="c1", name="add", args={"a": 1}, kind="builtin"),
+        custom(event="task.tool_result", id="t1", call_id="c1", name="add", content="9", kind="builtin", status="success"),
         custom(event="task.finished", id="t1"),
     )
     snapshots = [(f["id"], f["data"]) for f in frames if f["type"] == "data-subagent"]
@@ -134,7 +134,17 @@ async def test_a_subagent_is_a_small_snapshot_that_grows_and_its_words_are_strea
         ("t1", {"subtaskId": "t1", "title": "look", "status": "running", "toolCount": 1, "lastTool": "add"}),
         ("t1", {"subtaskId": "t1", "title": "look", "status": "completed", "toolCount": 1, "lastTool": "add"}),
     ]
-    assert next(f for f in frames if f["type"] == "data-subagent-delta") == {"type": "data-subagent-delta", "data": {"subtaskId": "t1", "text": "rea"}, "transient": True}
+    work = [f for f in frames if f["type"] in ("data-subagent-delta", "data-subagent-call", "data-subagent-result")]
+    assert work == [
+        {"type": "data-subagent-delta", "data": {"subtaskId": "t1", "text": "rea"}, "transient": True},
+        {"type": "data-subagent-call", "data": {"subtaskId": "t1", "callId": "c1", "name": "add", "args": {"a": 1}, "kind": "builtin"}, "transient": True},
+        {"type": "data-subagent-result", "data": {"subtaskId": "t1", "callId": "c1", "content": "9", "status": "success"}, "transient": True},
+    ]
+
+
+async def test_an_mcp_tool_a_subagent_calls_says_which_server():
+    frames = await run(custom(event="task.tool_call", id="t1", call_id="c1", name="q", args={}, kind="mcp", server="demo"))
+    assert next(f for f in frames if f["type"] == "data-subagent-call")["data"]["server"] == "demo"
 
 
 async def test_an_interrupted_run_closes_its_step_and_aborts():

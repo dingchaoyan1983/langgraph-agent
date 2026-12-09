@@ -127,6 +127,16 @@ async def test_subagent_progress_is_streamed_per_id(db):
     assert [c["event"] for c in by_id(items, "t2")] == ["task.started", "task.delta", "task.finished"]
 
 
+async def test_a_subagent_tool_call_and_its_result_share_a_call_id(db):
+    async with Engine.open(db, progress_model()) as engine:
+        items = await drain(engine.send("s1", "go", user_id=USER))
+    t1 = by_id(items, "t1")
+    [call] = [c for c in t1 if c["event"] == "task.tool_call"]
+    [result] = [c for c in t1 if c["event"] == "task.tool_result"]
+    assert call["call_id"] and call["call_id"] == result["call_id"]
+    assert result["status"] in ("success", "error")
+
+
 async def test_a_subagent_transcript_can_be_replayed_by_id_after_a_restart(db):
     async with Engine.open(db, progress_model()) as engine:
         await drain(engine.send("s1", "go", user_id=USER))

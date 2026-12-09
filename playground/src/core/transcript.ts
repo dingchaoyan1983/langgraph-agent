@@ -3,8 +3,8 @@ import type { AttachmentRef, FormField, KindInfo, SubagentSnapshot } from "./typ
 
 export type CallStatus = "running" | "done" | "error" | "stopped";
 
-/** A Subagent's progress: the snapshot in its message, and the words that came live, which no message holds. */
-export type Task = { title: string; status: "running" | "finished" | "failed" | "stopped"; text: string; toolCount: number; lastTool?: string };
+/** A Subagent's progress: the snapshot in its message, and its work (what it said, each call it made and what came of it) as it came live, which no message holds. */
+export type Task = { title: string; status: "running" | "finished" | "failed" | "stopped"; blocks: Block[]; toolCount: number; lastTool?: string };
 export type FormState = { fields: FormField[]; state: "pending" | "answered" | "cancelled" };
 
 export type ToolCall = {
@@ -20,6 +20,28 @@ export type ToolCall = {
 } & KindInfo;
 
 export type Block = { type: "text"; text: string; blocked?: true } | { type: "tool"; call: ToolCall };
+export type Work = Record<string, Block[]>;
+
+/** One more frame of a Subagent's work: words join the text before them, a call starts running, a result finishes the call it names. */
+export function addWork(work: Work, part: { type: string; data: any }): Work {
+  const { subtaskId: id } = part.data;
+  const blocks = work[id] ?? [];
+  const last = blocks.at(-1);
+  if (part.type === "data-subagent-delta") {
+    const next: Block[] = last?.type === "text" ? [...blocks.slice(0, -1), { ...last, text: last.text + part.data.text }] : [...blocks, { type: "text", text: part.data.text }];
+    return { ...work, [id]: next };
+  }
+  if (part.type === "data-subagent-call") {
+    const { callId, name, args, kind, server } = part.data;
+    return { ...work, [id]: [...blocks, { type: "tool", call: { id: callId, name, args, status: "running", kind, ...(server ? { server } : {}) } }] };
+  }
+  if (part.type === "data-subagent-result") {
+    const { callId, content, status } = part.data;
+    const finish = (b: Block): Block => (b.type === "tool" && b.call.id === callId ? { ...b, call: { ...b.call, status: status === "error" ? "error" : "done", result: content } } : b);
+    return { ...work, [id]: blocks.map(finish) };
+  }
+  return work;
+}
 export type UserTurn = { type: "user"; text: string; attachments: AttachmentRef[] };
 export type AssistantTurn = {
   type: "assistant";
@@ -36,8 +58,8 @@ export type View = {
   /** How the Run ended, when it did not simply end. */
   end?: "interrupted" | "error";
   error?: string;
-  /** What Subagents said while the Run was going, by Subagent id. */
-  deltas: Record<string, string>;
+  /** What Subagents did while the Run was going, by Subagent id. */
+  work: Work;
   needsAuth: string[];
 };
 
@@ -47,7 +69,7 @@ const UNKNOWN: KindInfo = { kind: "unknown" };
 type ToolPart = { type: string; toolCallId: string; state: string; input?: unknown; output?: unknown; errorText?: string; callProviderMetadata?: Record<string, any> };
 const isTool = (part: { type: string }): part is ToolPart => part.type.startsWith("tool-");
 
-function callOf(part: ToolPart, tasks: Map<string, SubagentSnapshot>, deltas: View["deltas"]): ToolCall {
+function callOf(part: ToolPart, tasks: Map<string, SubagentSnapshot>, work: Work): ToolCall {
   const name = part.type.slice("tool-".length);
   const args = (part.input ?? {}) as Record<string, unknown>;
   const failed = part.state === "output-error";
@@ -66,7 +88,11 @@ function callOf(part: ToolPart, tasks: Map<string, SubagentSnapshot>, deltas: Vi
     call.form = { fields, state: done ? "answered" : failed ? "cancelled" : "pending" };
   }
   const task = tasks.get(part.toolCallId);
-  if (task) call.task = { title: task.title, status: TASK_STATUS[task.status], text: deltas[part.toolCallId] ?? "", toolCount: task.toolCount, lastTool: task.lastTool };
+  if (task) {
+    // A Subagent that is no longer running leaves no call of its own going.
+    const settle = (b: Block): Block => (task.status !== "running" && b.type === "tool" && b.call.status === "running" ? { ...b, call: { ...b.call, status: "stopped" } } : b);
+    call.task = { title: task.title, status: TASK_STATUS[task.status], blocks: (work[part.toolCallId] ?? []).map(settle), toolCount: task.toolCount, lastTool: task.lastTool };
+  }
   return call;
 }
 
@@ -91,7 +117,7 @@ function assistantTurn(message: UIMessage, view: View): AssistantTurn {
     else if (part.type === "text") {
       if (part.text) blocks.push({ type: "text", text: part.text, ...(blocked ? { blocked: true as const } : {}) });
       blocked = false;
-    } else if (isTool(part)) blocks.push({ type: "tool", call: callOf(part, tasks, view.deltas) });
+    } else if (isTool(part)) blocks.push({ type: "tool", call: callOf(part, tasks, view.work) });
   }
   return { type: "assistant", blocks, needsAuth: [] };
 }

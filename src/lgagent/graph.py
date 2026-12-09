@@ -122,10 +122,10 @@ def build_graph(model: BaseChatModel, checkpointer, *, guard_model: BaseChatMode
                     elif "subagent" in chunk:
                         result = chunk["subagent"]["messages"][-1]
                         for tool_call in result.tool_calls:
-                            write(task_event(TASK_TOOL_CALL, call["id"], name=tool_call["name"], args=tool_call["args"], **kind_of_call(result, tool_call)))
+                            write(task_event(TASK_TOOL_CALL, call["id"], call_id=tool_call["id"], name=tool_call["name"], args=tool_call["args"], **kind_of_call(result, tool_call)))
                     elif "tools" in chunk:
                         for message in chunk["tools"]["messages"]:
-                            write(task_event(TASK_TOOL_RESULT, call["id"], name=message.name, content=message.content, **kind_of_result(message)))
+                            write(task_event(TASK_TOOL_RESULT, call["id"], call_id=message.tool_call_id, name=message.name, content=message.content, status=message.status, **kind_of_result(message)))
             if result is None:
                 raise RuntimeError("Subagent produced no answer")
         except Exception as err:

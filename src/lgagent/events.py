@@ -27,6 +27,8 @@ class TaskEvent(TypedDict, total=False):
     name: str  # task.tool_call, task.tool_result
     args: dict  # task.tool_call
     content: str  # task.tool_result
+    call_id: str  # task.tool_call, task.tool_result: the tool call's id, which pairs a result with its call
+    status: str  # task.tool_result: "success" or "error"
     kind: str  # task.tool_call, task.tool_result: builtin, skill, mcp, subagent, form or unknown
     server: str  # task.tool_call, task.tool_result of an MCP tool
 

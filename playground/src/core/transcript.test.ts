@@ -1,8 +1,8 @@
 import type { UIMessage } from "ai";
 import { describe, expect, it } from "vitest";
-import { errorText, toTurns, type AssistantTurn, type View } from "./transcript.ts";
+import { addWork, errorText, toTurns, type AssistantTurn, type View, type Work } from "./transcript.ts";
 
-const view: View = { deltas: {}, needsAuth: [] };
+const view: View = { work: {}, needsAuth: [] };
 const user = (text: string, ...parts: UIMessage["parts"]): UIMessage => ({ id: "u1", role: "user", parts: [{ type: "text", text }, ...parts] });
 const reply = (...parts: unknown[]): UIMessage => ({ id: "a-u1", role: "assistant", parts: parts as UIMessage["parts"] });
 const tool = (name: string, state: string, extra: Record<string, unknown> = {}) => ({ type: `tool-${name}`, toolCallId: `c-${name}`, state, input: {}, ...extra });
@@ -48,10 +48,17 @@ describe("toTurns", () => {
     expect(states[0].fields).toEqual([{ key: "city", type: "string", label: "", options: [], custom: false }]);
   });
 
-  it("takes a Subagent's progress from the last snapshot of it, and its words from the live ones", () => {
+  it("takes a Subagent's progress from the last snapshot of it, and its work from the live frames", () => {
     const snap = (status: string, toolCount: number) => ({ type: "data-subagent", id: "c-Task", data: { subtaskId: "c-Task", title: "dig", status, toolCount, lastTool: "grep" } });
-    const turn = lastTurn([user("go"), reply(tool("Task", "input-available"), snap("running", 0), snap("completed", 2))], { ...view, deltas: { "c-Task": "found it" } });
-    expect((turn.blocks[0] as any).call.task).toEqual({ title: "dig", status: "finished", text: "found it", toolCount: 2, lastTool: "grep" });
+    const turn = lastTurn([user("go"), reply(tool("Task", "input-available"), snap("running", 0), snap("completed", 2))], { ...view, work: { "c-Task": [{ type: "text", text: "found it" }] } });
+    expect((turn.blocks[0] as any).call.task).toEqual({ title: "dig", status: "finished", blocks: [{ type: "text", text: "found it" }], toolCount: 2, lastTool: "grep" });
+  });
+
+  it("leaves the calls of a Subagent that is no longer running stopped, not spinning", () => {
+    const snap = { type: "data-subagent", id: "c-Task", data: { subtaskId: "c-Task", title: "dig", status: "stopped", toolCount: 1 } };
+    const work: Work = { "c-Task": [{ type: "tool", call: { id: "k1", name: "grep", args: {}, status: "running", kind: "builtin" } }] };
+    const turn = lastTurn([user("go"), reply(tool("Task", "input-available"), snap)], { ...view, work });
+    expect(((turn.blocks[0] as any).call.task.blocks[0] as any).call.status).toBe("stopped");
   });
 
   it("says how a Run that was cut short ended, and leaves its running calls stopped", () => {
@@ -68,5 +75,28 @@ describe("toTurns", () => {
 describe("errorText", () => {
   it("says what the user can do about the errors it knows", () => {
     expect([errorText("TopicCheckFailed"), errorText("GraphRecursionError"), errorText("Boom")]).toEqual(["话题检查失败，请重发", "已达到步数上限，点右上角“继续”接着做", "出错：Boom"]);
+  });
+});
+
+describe("addWork", () => {
+  const delta = (text: string) => ({ type: "data-subagent-delta", data: { subtaskId: "c1", text } });
+  const call = (callId: string, name: string) => ({ type: "data-subagent-call", data: { subtaskId: "c1", callId, name, args: { q: 1 }, kind: "builtin" } });
+  const result = (callId: string, content: string, status = "success") => ({ type: "data-subagent-result", data: { subtaskId: "c1", callId, content, status } });
+  const run = (...parts: { type: string; data: any }[]) => parts.reduce(addWork, {} as Work);
+
+  it("joins words that follow each other into one text, and starts another after a call", () => {
+    const work = run(delta("fo"), delta("und "), call("k1", "grep"), delta("done"));
+    expect(work.c1.map((b) => (b.type === "text" ? b.text : b.call.name))).toEqual(["found ", "grep", "done"]);
+  });
+
+  it("pairs a result with its call by the call's id, not its name", () => {
+    const work = run(call("k1", "grep"), call("k2", "grep"), result("k2", "two"), result("k1", "one", "error"));
+    const [first, second] = work.c1.map((b) => (b.type === "tool" ? b.call : null));
+    expect([first?.status, first?.result, second?.status, second?.result]).toEqual(["error", "one", "done", "two"]);
+  });
+
+  it("leaves the work alone for a frame it does not know", () => {
+    const work = run(delta("a"));
+    expect(addWork(work, { type: "data-subagent", data: { subtaskId: "c1" } })).toBe(work);
   });
 });
