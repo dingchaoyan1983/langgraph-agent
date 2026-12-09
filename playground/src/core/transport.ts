@@ -35,7 +35,7 @@ export function chatLink(api: Api) {
       if (answer) sent.add(answer.toolCallId);
       if (answer?.state === "output-error") return { api: `${session}/form/cancel`, body: { message: answer.errorText || undefined } };
       if (answer) return { api: `${session}/form/reply`, body: { answer: answer.output } };
-      return { api: `${session}/messages`, body: { messages: messages.slice(-1) } };
+      return { api: `${session}/chat`, body: { messages: messages.slice(-1) } };
     },
     prepareReconnectToStreamRequest: ({ id }) => ({ api: `/sessions/${encodeURIComponent(id)}/events` }),
   });

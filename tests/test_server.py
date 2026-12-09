@@ -108,13 +108,18 @@ def form_model(answers=None, delay=0):
 
 async def test_a_message_streams_the_run_and_ends_it(db):
     async with serving(db, hello()) as (http, _):
-        response = await http.post("/sessions/s1/messages", json=user_message("hi"))
+        response = await http.post("/sessions/s1/chat", json=user_message("hi"))
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
         assert response.headers["x-vercel-ai-ui-message-stream"] == "v1"
         assert types(response) == ["start", "text-delta", "finish"]
         assert frames(response)[0]["messageId"].startswith("a-")
         assert next(f for f in frames(response) if f["type"] == "text-delta")["delta"] == "hello"
+
+
+async def test_the_old_messages_route_no_longer_accepts_a_post(db):
+    async with serving(db, hello()) as (http, _):
+        assert (await http.post("/sessions/s1/messages", json=user_message("hi"))).status_code == 405
 
 
 async def test_a_tool_run_streams_the_call_the_result_and_the_answer(db):
@@ -124,7 +129,7 @@ async def test_a_tool_run_streams_the_call_the_result_and_the_answer(db):
         return calls(("c1", "add", {"a": 2, "b": 3}))
 
     async with serving(db, FakeModel(respond=respond)) as (http, _):
-        response = await http.post("/sessions/s1/messages", json=user_message("2+3?"))
+        response = await http.post("/sessions/s1/chat", json=user_message("2+3?"))
         sent = frames(response)
         assert types(response) == ["start", "tool-input-start", "tool-input-available", "tool-output-available", "text-delta", "finish"]
         assert next(f for f in sent if f["type"] == "tool-input-available") == {
@@ -141,7 +146,7 @@ async def test_a_tool_run_streams_the_call_the_result_and_the_answer(db):
 async def test_a_form_pauses_the_run_and_a_reply_continues_it(db):
     answers = []
     async with serving(db, form_model(answers)) as (http, _):
-        first = await http.post("/sessions/s1/messages", json=user_message("go"))
+        first = await http.post("/sessions/s1/chat", json=user_message("go"))
         assert types(first) == ["start", "tool-input-start", "tool-input-available", "finish"]
         assert frames(first)[-1]["finishReason"] == "tool-calls"
         second = await http.post("/sessions/s1/form/reply", json={"answer": {"city": "Paris"}})
@@ -155,7 +160,7 @@ async def test_a_form_pauses_the_run_and_a_reply_continues_it(db):
 async def test_the_replay_of_a_run_that_goes_on_after_a_form_has_the_call_before_its_result(db):
     # A client that follows the Run starts its reply over at `start`, so a result must never be the first it reads of its call.
     async with serving(db, form_model(delay=0.5)) as (http, _):
-        await http.post("/sessions/s1/messages", json=user_message("go"))
+        await http.post("/sessions/s1/chat", json=user_message("go"))
         answering = asyncio.create_task(http.post("/sessions/s1/form/reply", json={"answer": {"city": "Paris"}}))
         await asyncio.sleep(0.2)
         replay = await http.get("/sessions/s1/events")
@@ -166,7 +171,7 @@ async def test_the_replay_of_a_run_that_goes_on_after_a_form_has_the_call_before
 async def test_a_form_can_be_cancelled(db):
     answers = []
     async with serving(db, form_model(answers)) as (http, _):
-        await http.post("/sessions/s1/messages", json=user_message("go"))
+        await http.post("/sessions/s1/chat", json=user_message("go"))
         response = await http.post("/sessions/s1/form/cancel", json={"message": "no thanks"})
         assert types(response) == ["start", "tool-output-error", "text-delta", "finish"]
         assert answers == [("error", "User cancelled this question: no thanks")]
@@ -175,7 +180,7 @@ async def test_a_form_can_be_cancelled(db):
 async def test_a_form_can_be_cancelled_without_a_body(db):
     answers = []
     async with serving(db, form_model(answers)) as (http, _):
-        await http.post("/sessions/s1/messages", json=user_message("go"))
+        await http.post("/sessions/s1/chat", json=user_message("go"))
         assert (await http.post("/sessions/s1/form/cancel")).status_code == 200
         assert answers == [("error", "User cancelled this question: User cancelled this question")]
 
@@ -186,20 +191,20 @@ async def test_a_form_can_be_cancelled_without_a_body(db):
 )
 async def test_a_bad_message_body_is_refused(db, request_body):
     async with serving(db, hello()) as (http, _):
-        response = await http.post("/sessions/s1/messages", **request_body)
+        response = await http.post("/sessions/s1/chat", **request_body)
         assert response.status_code == 400 and "error" in response.json()
 
 
 @pytest.mark.parametrize("request_body", [{"json": {}}, {"json": {"answer": []}}, {"content": b"["}])
 async def test_a_bad_reply_body_is_refused(db, request_body):
     async with serving(db, form_model()) as (http, _):
-        await http.post("/sessions/s1/messages", json=user_message("go"))
+        await http.post("/sessions/s1/chat", json=user_message("go"))
         assert (await http.post("/sessions/s1/form/reply", **request_body)).status_code == 400
 
 
 async def test_an_answer_that_does_not_fit_the_form_is_refused_and_the_form_stays(db):
     async with serving(db, form_model()) as (http, _):
-        await http.post("/sessions/s1/messages", json=user_message("go"))
+        await http.post("/sessions/s1/chat", json=user_message("go"))
         response = await http.post("/sessions/s1/form/reply", json={"answer": {"city": 5}})
         assert response.status_code == 400 and "city" in response.json()["error"]
         assert (await http.get("/sessions/s1/messages")).json()["messages"][-1]["parts"][-1]["state"] == "input-available"
@@ -208,7 +213,7 @@ async def test_an_answer_that_does_not_fit_the_form_is_refused_and_the_form_stay
 @pytest.mark.parametrize(
     "path, body, error",
     [
-        ("/sessions/s1/messages", user_message("again"), "a form is waiting for an answer"),
+        ("/sessions/s1/chat", user_message("again"), "a form is waiting for an answer"),
         ("/sessions/{other}/form/reply", {"answer": {}}, "no form is waiting for an answer"),
         ("/sessions/{other}/form/cancel", {}, "no form is waiting for an answer"),
         ("/sessions/{other}/resume", None, "nothing to resume"),
@@ -216,7 +221,7 @@ async def test_an_answer_that_does_not_fit_the_form_is_refused_and_the_form_stay
 )
 async def test_a_request_the_session_cannot_take_is_a_conflict(db, path, body, error):
     async with serving(db, form_model()) as (http, _):
-        await http.post("/sessions/s1/messages", json=user_message("go"))
+        await http.post("/sessions/s1/chat", json=user_message("go"))
         other = (await http.post("/sessions")).json()["session_id"]  # a Session with no form and nothing to resume
         response = await http.post(path.format(other=other), json=body)
         assert (response.status_code, response.json()) == (409, {"error": error})
@@ -224,9 +229,9 @@ async def test_a_request_the_session_cannot_take_is_a_conflict(db, path, body, e
 
 async def test_another_user_cannot_use_a_session(db):
     async with serving(db, form_model()) as (http, _):
-        await http.post("/sessions/s1/messages", json=user_message("go"))
+        await http.post("/sessions/s1/chat", json=user_message("go"))
         bob = {"X-User-Id": "bob"}
-        for path, body in [("/sessions/s1/messages", user_message("x")), ("/sessions/s1/form/reply", {"answer": {"city": "x"}}), ("/sessions/s1/resume", None)]:
+        for path, body in [("/sessions/s1/chat", user_message("x")), ("/sessions/s1/form/reply", {"answer": {"city": "x"}}), ("/sessions/s1/resume", None)]:
             response = await http.post(path, json=body, headers=bob)
             assert (response.status_code, response.json()) == (404, {"error": "not found"})
         assert (await http.get("/sessions/s1/events", headers=bob)).status_code == 404
@@ -234,16 +239,16 @@ async def test_another_user_cannot_use_a_session(db):
 
 async def test_a_session_has_one_run_at_a_time(db):
     async with serving(db, FakeModel(respond=lambda m: ai("slow"), agent_delay=0.5)) as (http, _):
-        first = asyncio.create_task(http.post("/sessions/s1/messages", json=user_message("a")))
+        first = asyncio.create_task(http.post("/sessions/s1/chat", json=user_message("a")))
         await asyncio.sleep(0.2)
-        response = await http.post("/sessions/s1/messages", json=user_message("b"))
+        response = await http.post("/sessions/s1/chat", json=user_message("b"))
         assert (response.status_code, response.json()) == (409, {"error": "the session is busy"})
         assert types(await first) == ["start", "text-delta", "finish"]
 
 
 async def test_a_second_client_can_follow_a_run_from_its_start(db):
     async with serving(db, FakeModel(respond=lambda m: ai("slow"), agent_delay=0.5)) as (http, _):
-        first = asyncio.create_task(http.post("/sessions/s1/messages", json=user_message("a")))
+        first = asyncio.create_task(http.post("/sessions/s1/chat", json=user_message("a")))
         await asyncio.sleep(0.2)
         follower = await http.get("/sessions/s1/events")
         assert types(follower) == types(await first) == ["start", "text-delta", "finish"]
@@ -262,7 +267,7 @@ async def test_a_failing_run_ends_the_stream_with_the_type_of_the_error(db):
         raise RuntimeError("TOPSECRET")
 
     async with serving(db, FakeModel(respond=respond)) as (http, _):
-        response = await http.post("/sessions/s1/messages", json=user_message("go"))
+        response = await http.post("/sessions/s1/chat", json=user_message("go"))
         assert response.status_code == 200
         assert [f["type"] for f in frames(response)][-1] == "error" and frames(response)[-1]["errorText"] == "RuntimeError"
         assert "TOPSECRET" not in response.text
@@ -291,7 +296,7 @@ async def test_an_interrupted_run_is_reported_and_can_be_resumed(db):
 
 async def test_a_body_nested_too_deeply_for_json_is_refused_not_a_server_error(db):
     async with serving(db, hello()) as (http, _):
-        response = await http.post("/sessions/s1/messages", content=b"[" * 200000)
+        response = await http.post("/sessions/s1/chat", content=b"[" * 200000)
         assert response.status_code == 400 and "error" in response.json()
 
 
@@ -345,7 +350,7 @@ async def test_a_response_that_is_dropped_closes_the_source_behind_it():
 @pytest.mark.parametrize("path", ["/sessions/s1/form/reply", "/sessions/s1/form/cancel", "/mcp/demo/authorize/complete"])
 async def test_routes_that_take_small_bodies_refuse_large_ones(db, path):
     async with serving(db, hello()) as (http, _):
-        await http.post("/sessions/s1/messages", json=user_message("hi"))  # the Session has to exist for its routes to be reached
+        await http.post("/sessions/s1/chat", json=user_message("hi"))  # the Session has to exist for its routes to be reached
         response = await http.post(path, json={"answer": {"x": "y" * 70_000}, "message": "y" * 70_000, "callback_url": "y" * 70_000})
         assert (response.status_code, response.json()) == (413, {"error": "the body is too large"})
 
@@ -360,7 +365,7 @@ async def test_the_history_says_what_kind_of_tool_each_call_and_result_was(db):
         return ai("sub done") if is_subagent(messages) else respond(messages)
 
     async with serving(db, FakeModel(respond=sub_answer)) as (http, _):
-        await http.post("/sessions/s1/messages", json=user_message("go"))
+        await http.post("/sessions/s1/chat", json=user_message("go"))
         [_, reply] = (await http.get("/sessions/s1/messages")).json()["messages"]
         tools = [p for p in reply["parts"] if p["type"].startswith("tool-")]
         assert [(p["type"], p["callProviderMetadata"]["lgagent"]["kind"]) for p in tools] == [("tool-add", "builtin"), ("tool-Task", "subagent"), ("tool-nope", "unknown")]

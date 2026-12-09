@@ -43,7 +43,7 @@ describe("transport", () => {
     const { api, seen } = engine(() => done());
     await chatOf(api, [{ id: "u0", role: "user", parts: [{ type: "text", text: "old" }] }]).sendMessage({ text: "hi" });
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({ url: "/sessions/s1/messages", method: "POST", user: "alice" });
+    expect(seen[0]).toMatchObject({ url: "/sessions/s1/chat", method: "POST", user: "alice" });
     expect(seen[0].body.messages).toHaveLength(1);
     expect(seen[0].body.messages[0]).toMatchObject({ role: "user", parts: [{ type: "text", text: "hi" }] });
   });

@@ -132,7 +132,7 @@ agent-data/
 | `POST /sessions` | 创建一个空 Session，201 `{"session_id": ...}` |
 | `GET /sessions?limit=20&cursor=` | `{"sessions": [{"id", "title", "created_at", "updated_at", "running"}], "next_cursor": 游标或 null}`，最近使用的在前 |
 | `DELETE /sessions/{id}` | 删除 Session（对话、Subagent、附件），204；Run 进行中是 409 |
-| `POST /sessions/{id}/messages` `{"messages": [UIMessage, ...]}` | 发消息，响应是这个 Run 的流。只读最后一条，它必须是 `user` 消息，`parts` 里是 `text` 和 `file`（`url` 为 `data:...;base64,...`），至少要有一个 |
+| `POST /sessions/{id}/chat` `{"messages": [UIMessage, ...]}` | 发消息，响应是这个 Run 的流。只读最后一条，它必须是 `user` 消息，`parts` 里是 `text` 和 `file`（`url` 为 `data:...;base64,...`），至少要有一个 |
 | `POST /sessions/{id}/interrupt` | 中断进行中的 Run，204（没有 Run 时什么也不做）；那条流先为每个还在工作的 Subagent 发一帧终态 `data-subagent`（`stopped`），再以 `abort` 帧结束 |
 | `POST /sessions/{id}/form/reply` `{"answer": {...}}` | 回答待答 Form，响应是接着跑的 SSE 流 |
 | `POST /sessions/{id}/form/cancel` `{"message": "..."}`（可省略） | 取消待答 Form，响应同上 |

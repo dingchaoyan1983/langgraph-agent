@@ -61,7 +61,7 @@ describe("Conversation", () => {
     say("hi");
     expect(await screen.findByText("hello there")).toBeTruthy();
     expect(screen.getByText("hi")).toBeTruthy();
-    expect(page.seen[0]).toMatchObject({ method: "POST", url: "/sessions/s1/messages" });
+    expect(page.seen[0]).toMatchObject({ method: "POST", url: "/sessions/s1/chat" });
     expect(page.seen[0].body.messages[0]).toMatchObject({ role: "user", parts: [{ type: "text", text: "hi" }] });
     await waitFor(() => expect(page.onRunEnded).toHaveBeenCalledOnce());
     expect(page.onRunning).toHaveBeenCalledWith(true);

@@ -24,7 +24,7 @@ def file(name, data):
 
 
 async def upload(http, *files, text="look", session="s1", headers=None):
-    response = await http.post(f"/sessions/{session}/messages", json=user_message(text, *files), headers=headers)
+    response = await http.post(f"/sessions/{session}/chat", json=user_message(text, *files), headers=headers)
     return response
 
 
@@ -51,7 +51,7 @@ async def test_the_model_gets_the_files_and_the_history_lists_them_without_bytes
 
 async def test_a_message_can_be_just_files(db):
     async with serving(db, hello()) as (http, _):
-        response = await http.post("/sessions/s1/messages", json=user_message("", file("a.md", b"# hi")))
+        response = await http.post("/sessions/s1/chat", json=user_message("", file("a.md", b"# hi")))
         assert response.status_code == 200
         assert (await http.get("/sessions")).json()["sessions"][0]["title"] == "a.md"
 
@@ -72,7 +72,7 @@ async def test_a_message_can_be_just_files(db):
 )
 async def test_a_malformed_message_body_is_refused(db, body):
     async with serving(db, hello()) as (http, _):
-        assert (await http.post("/sessions/s1/messages", json=body)).status_code == 400
+        assert (await http.post("/sessions/s1/chat", json=body)).status_code == 400
         assert (await http.get("/sessions")).json()["sessions"] == []
 
 
@@ -129,7 +129,7 @@ async def test_a_cut_preview_does_not_end_in_half_a_character(db):
 async def test_only_the_owner_can_read_a_file_and_only_through_its_own_session(db):
     async with serving(db, hello()) as (http, _):
         await upload(http, file("a.txt", b"mine"))
-        await http.post("/sessions/s2/messages", json=user_message("other"))
+        await http.post("/sessions/s2/chat", json=user_message("other"))
         [mine] = await attachments_of(http)
         for path, headers in [
             (f"/sessions/s1/attachments/{mine['id']}", BOB),
@@ -153,21 +153,21 @@ async def test_a_body_larger_than_the_attachments_can_make_is_refused_unread(db)
     # one 1000-byte file makes a body of at most ~1.4 KB of base64, plus 64 KB for the rest
     async with serving(db, hello(), max_attachments=1, max_attachment_bytes=1000) as (http, _):
         big = user_message("x" * 100_000)
-        response = await http.post("/sessions/s1/messages", json=big)
+        response = await http.post("/sessions/s1/chat", json=big)
         assert (response.status_code, response.json()) == (413, {"error": "the body is too large"})
 
         async def chunks():
             for _ in range(10):
                 yield b" " * 10_000
 
-        response = await http.post("/sessions/s1/messages", content=chunks())  # no Content-Length to go by
+        response = await http.post("/sessions/s1/chat", content=chunks())  # no Content-Length to go by
         assert response.status_code == 413
-        assert (await http.post("/sessions/s1/messages", json=user_message("fine"))).status_code == 200
+        assert (await http.post("/sessions/s1/chat", json=user_message("fine"))).status_code == 200
 
 
 async def test_a_name_that_is_not_text_is_refused_and_starts_no_session(db):
     body = b'{"messages": [{"role": "user", "parts": [{"type": "file", "filename": "\\ud800.txt", "url": "data:text/plain;base64,eA=="}]}]}'
     async with serving(db, hello()) as (http, _):
-        response = await http.post("/sessions/s1/messages", content=body, headers={"Content-Type": "application/json"})
+        response = await http.post("/sessions/s1/chat", content=body, headers={"Content-Type": "application/json"})
         assert response.status_code == 400 and "valid text" in response.json()["error"]
         assert (await http.get("/sessions")).json()["sessions"] == []

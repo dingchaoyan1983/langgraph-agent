@@ -66,7 +66,7 @@ async def test_a_client_leaving_does_not_stop_the_run(db):
         port = server.servers[0].sockets[0].getsockname()[1]
         try:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers={"X-User-Id": "alice"}) as http:
-                async with http.stream("POST", "/sessions/s1/messages", json=user_message("go")) as response:
+                async with http.stream("POST", "/sessions/s1/chat", json=user_message("go")) as response:
                     assert response.headers["content-type"].startswith("text/event-stream")
                     lines = []
                     async for line in response.aiter_lines():

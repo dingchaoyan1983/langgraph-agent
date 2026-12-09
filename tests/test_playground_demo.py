@@ -21,7 +21,7 @@ def calls_of(events):
 
 
 async def say(http, text, session="s1"):
-    return frames(await http.post(f"/sessions/{session}/messages", json=user_message(text)))
+    return frames(await http.post(f"/sessions/{session}/chat", json=user_message(text)))
 
 
 async def test_the_tools_message_shows_every_kind_of_tool_but_a_subagent(db, root):

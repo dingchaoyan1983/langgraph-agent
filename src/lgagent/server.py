@@ -319,7 +319,7 @@ def create_app(engine: Engine) -> Starlette:
             Route("/sessions/{session_id}/messages", conversation, methods=["GET"]),
             Route("/sessions/{session_id}/attachments/{attachment_id}", download, methods=["GET"]),
             Route("/sessions/{session_id}/attachments/{attachment_id}/preview", preview, methods=["GET"]),
-            Route("/sessions/{session_id}/messages", send, methods=["POST"]),
+            Route("/sessions/{session_id}/chat", send, methods=["POST"]),
             Route("/sessions/{session_id}/resume", resume, methods=["POST"]),
             Route("/sessions/{session_id}/form/reply", reply, methods=["POST"]),
             Route("/sessions/{session_id}/form/cancel", cancel_form, methods=["POST"]),
