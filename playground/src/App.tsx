@@ -98,6 +98,10 @@ export function App() {
             onRunning={setRunning}
             onRunEnded={() => void chat.runEnded()}
             loadInterrupted={async () => (await api.history(opened.id)).interrupted}
+            onCompact={async () => {
+              await api.compact(opened.id);
+              return api.history(opened.id);
+            }}
             onAuthorize={authorizeInWindow}
           />
         ) : (

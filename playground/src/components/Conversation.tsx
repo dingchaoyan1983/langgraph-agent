@@ -3,9 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { HttpError } from "../core/api.ts";
 import { mimeOf } from "../core/attachments.ts";
 import type { Opened } from "../core/chat.ts";
-import { addWork, toTurns, type View, type Work } from "../core/transcript.ts";
+import { addWork, canCompact, toTurns, type View, type Work } from "../core/transcript.ts";
 import type { chatLink } from "../core/transport.ts";
-import type { OutgoingAttachment } from "../core/types.ts";
+import type { History, OutgoingAttachment } from "../core/types.ts";
 import { Composer } from "./Composer.tsx";
 import { Transcript } from "./Transcript.tsx";
 
@@ -23,16 +23,19 @@ type Props = {
   onRunEnded: () => void;
   /** Whether the engine holds calls a cut-off Run left without a result, which `resume` can finish. */
   loadInterrupted: () => Promise<boolean>;
+  /** Compresses the Session on the engine and gives back what it now stores. */
+  onCompact: () => Promise<History>;
   onAuthorize: (server: string) => void;
 };
 
 /** One open Session: `useChat` holds its messages and talks to the engine, and this shows them. It is made anew for every Session opened. */
-export function Conversation({ session, title, link, onStop, onRunning, onRunEnded, loadInterrupted, onAuthorize }: Props) {
+export function Conversation({ session, title, link, onStop, onRunning, onRunEnded, loadInterrupted, onCompact, onAuthorize }: Props) {
   const [work, setWork] = useState<Work>({});
   const [needsAuth, setNeedsAuth] = useState<string[]>([]);
   const [outcome, setOutcome] = useState<Pick<View, "end" | "error">>(session.history.interrupted ? { end: "interrupted" } : {});
   const [resumable, setResumable] = useState(session.history.interrupted);
   const [notice, setNotice] = useState<string | null>(null);
+  const [compacting, setCompacting] = useState(false);
   const sending = useRef(false);
   const refused = useRef(false);
   const transcript = useRef<HTMLElement>(null);
@@ -108,6 +111,18 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
     void sendMessage(undefined, { body: { action: "resume" } });
   };
 
+  const compact = async () => {
+    setNotice(null);
+    setCompacting(true);
+    try {
+      setMessages((await onCompact()).messages);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCompacting(false);
+    }
+  };
+
   return (
     <>
       <header>
@@ -154,7 +169,7 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
           {notice} <button type="button" onClick={() => setNotice(null)}>关闭</button>
         </p>
       )}
-      <Composer running={running} onSend={send} onStop={() => void onStop()} />
+      <Composer running={running} onSend={send} onStop={() => void onStop()} onCompact={() => void compact()} canCompact={canCompact(messages) && !resumable} compacting={compacting} />
     </>
   );
 }

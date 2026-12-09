@@ -26,6 +26,7 @@ from .attachments import (
     reference,
 )
 from .catalog import Catalog, McpStatus
+from .compaction import summarize, summary_message, window
 from .events import TASK_FAILED, TASK_FINISHED, TASK_STARTED, TASK_STOPPED, task_event
 from .forms import FormField, InvalidAnswer, validate_answer
 from .graph import build_graph
@@ -53,6 +54,14 @@ class NoPendingForm(Exception):
 
 class NothingToResume(Exception):
     pass
+
+
+class CannotCompact(Exception):
+    """There is nothing to compress yet, or a Run was cut off and has to be resumed or given up first. The text is ours."""
+
+
+class CompactionFailed(Exception):
+    """The summary could not be written. Its text is only the type of what went wrong, because library errors can echo URLs and tokens."""
 
 
 class WrongUser(Exception):
@@ -145,6 +154,7 @@ class Engine:
         run_timeout: float,
         max_attachments: int,
         max_attachment_bytes: int,
+        model: BaseChatModel,
         guard_model: BaseChatModel,
         root: Path | None,
     ):
@@ -157,6 +167,7 @@ class Engine:
         self.max_attachment_bytes = max_attachment_bytes
         self._max_steps = max_steps
         self._run_timeout = run_timeout
+        self._model = model
         self._guard_model = guard_model
         self._root = root
         # shortcut: in-process registry, valid for a single process; use a shared lock if the engine is ever scaled out.
@@ -199,7 +210,7 @@ class Engine:
             await attachments.setup()
             pool = McpPool(allow_private_urls=allow_private_urls, credentials=credentials, redirect_uri=oauth_redirect_uri)
             catalog = Catalog(root_path, pool, credentials)
-            engine = cls(graph, saver, catalog, sessions, attachments, max_steps, run_timeout, max_attachments, max_attachment_bytes, guard_model or model, root_path)
+            engine = cls(graph, saver, catalog, sessions, attachments, max_steps, run_timeout, max_attachments, max_attachment_bytes, model, guard_model or model, root_path)
             try:
                 await engine._backfill()
                 yield engine
@@ -333,6 +344,33 @@ class Engine:
             del self._runs[session_id]
             await run.finish(RunInterrupted(session_id))
         return True
+
+    async def compact(self, session_id: str, *, user_id: str) -> None:
+        """Write the Session's conversation as a summary that the model reads in its place from now on; no message is deleted.
+        Only an idle Session can be compressed. A summary that cannot be written leaves the Session as it was."""
+        await self._check_user(session_id, user_id)
+        if session_id in self._runs:
+            raise SessionBusy(session_id)
+        # Taking the Session's slot keeps a message from starting a Run, or a second compression, while the summary is written.
+        slot = self._runs[session_id] = _Run(user_id)
+        try:
+            if await self._pending_form(session_id):
+                raise FormPending(session_id)
+            if await self._unanswered_calls(session_id):
+                raise CannotCompact("a Run was interrupted: resume it or send a message first")
+            await self._drop_unchecked(session_id)
+            messages = await self._messages(session_id)
+            if not window(messages)[1]:
+                raise CannotCompact("nothing to compress")
+            try:
+                text = await summarize(self._model, messages, self._attachments)
+            except Exception as err:
+                logger.warning("could not compress session %s", session_id, exc_info=err)
+                raise CompactionFailed(type(err).__name__) from err
+            await self._graph.aupdate_state(self._config(session_id), {"messages": [summary_message(text)]}, as_node="guard")
+        finally:
+            self._runs.pop(session_id, None)
+            await slot.finish(None)
 
     async def delete_session(self, session_id: str, *, user_id: str) -> None:
         """Remove the Session: its conversation, its Subagents' conversations and its place in the list. Refused while a Run is in flight."""

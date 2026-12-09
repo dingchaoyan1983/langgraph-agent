@@ -6,6 +6,7 @@ from langgraph.types import Interrupt
 
 from fakes import calls
 from lgagent.attachments import Attachment
+from lgagent.compaction import summary_message
 from lgagent.engine import RunInterrupted, WrongUser
 from lgagent.sessions import SessionInfo
 from lgagent.ui_stream import BadMessage, encode, history, session_json, user_message
@@ -268,3 +269,12 @@ async def test_a_replay_that_starts_in_a_reply_gives_its_reasoning_again():
     asking = AIMessage("", id="m2", additional_kwargs={"reasoning_content": "hm"}, tool_calls=[{"id": "f1", "name": "AskForm", "args": {"fields": []}, "type": "tool_call"}])
     frames = await run(("history", [HumanMessage("hi", id="u1"), asking]), update("ask_form", ToolMessage("{}", tool_call_id="f1", name="AskForm")), agent_chunk("thanks"))
     assert kinds(frames)[:7] == ["start", "start-step", "reasoning-start", "reasoning-delta", "reasoning-end", "tool-input-start", "tool-input-available"]
+
+
+def test_a_summary_is_a_system_message_of_its_own_where_the_conversation_was_compressed():
+    summary = summary_message("S")
+    stored = [HumanMessage("hi", id="u1"), AIMessage("yo", id="m2"), summary, HumanMessage("more", id="u3"), AIMessage("ok", id="m4")]
+    ui = history(stored, session_id="s1")
+    assert [m["role"] for m in ui] == ["user", "assistant", "system", "user", "assistant"]
+    assert ui[2] == {"id": summary.id, "role": "system", "parts": [{"type": "data-summary", "data": {"text": "S"}}]}
+    assert ui[4]["parts"] == [{"type": "step-start"}, {"type": "text", "text": "ok"}]

@@ -12,6 +12,7 @@ from ai_sdk_stream_python.events import ToolInputAvailableEvent, ToolInputStartE
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
 from .attachments import Attachment
+from .compaction import is_summary
 from .engine import RunInterrupted
 from .events import MCP_NEEDS_AUTH, TASK_DELTA, TASK_FAILED, TASK_FINISHED, TASK_STARTED, TASK_STOPPED, TASK_TOOL_CALL, TASK_TOOL_RESULT, TOPIC_BLOCKED
 from .sessions import SessionInfo
@@ -200,6 +201,9 @@ def history(messages: list[BaseMessage], *, session_id: str) -> list[dict]:
                 url = f"/sessions/{session_id}/attachments/{ref['id']}"
                 parts.append({"type": "file", "url": url, "filename": ref["name"], "mediaType": ref["mime"], "providerMetadata": {"lgagent": {"id": ref["id"], "size": ref["size"]}}})
             ui.append({"id": message.id, "role": "user", "parts": parts})
+            reply = None
+        elif is_summary(message):
+            ui.append({"id": message.id, "role": "system", "parts": [{"type": "data-summary", "data": {"text": message.text}}]})
             reply = None
         elif isinstance(message, AIMessage):
             if reply is None:

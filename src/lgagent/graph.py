@@ -11,6 +11,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.types import Send, interrupt
 
 from .attachments import with_attachments
+from .compaction import window
 from .events import (
     TASK_DELTA,
     TASK_FAILED,
@@ -81,8 +82,10 @@ def build_graph(model: BaseChatModel, checkpointer, *, guard_model: BaseChatMode
 
     async def agent(state: MessagesState, config: RunnableConfig):
         bound = model.bind_tools([AskForm, Task, *config["configurable"]["toolset"].tools])
-        history = await with_attachments(state["messages"], config["configurable"]["attachments"])
-        reply = await bound.ainvoke([SystemMessage(AGENT_PROMPT), *history])
+        summary, recent = window(state["messages"])
+        history = await with_attachments(recent, config["configurable"]["attachments"])
+        system = AGENT_PROMPT if summary is None else f"{AGENT_PROMPT}\n\nSummary of the conversation so far; the messages below continue from it:\n{summary.text}"
+        reply = await bound.ainvoke([SystemMessage(system), *history])
         return {"messages": [with_kinds(reply, config["configurable"]["toolset"])]}
 
     def route(state: MessagesState):

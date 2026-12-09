@@ -76,6 +76,10 @@ export class Api {
     await this.request(`/sessions/${id}/interrupt`, { method: "POST" });
   }
 
+  async compact(id: string): Promise<void> {
+    await this.request(`/sessions/${id}/compact`, { method: "POST" });
+  }
+
   /** A file of a message; fetched rather than linked, because the request has to carry the user header. */
   async attachment(sessionId: string, attachmentId: string, { preview = false } = {}) {
     const res = await this.request(`/sessions/${sessionId}/attachments/${attachmentId}${preview ? "/preview" : ""}`);

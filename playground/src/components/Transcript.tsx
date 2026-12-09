@@ -129,6 +129,11 @@ export function Transcript({ turns, running, actions }: { turns: Turn[]; running
             {turn.text && <div className="text">{turn.text}</div>}
             {turn.attachments.length > 0 && <AttachmentChips sessionId={actions.sessionId} files={turn.attachments} />}
           </div>
+        ) : turn.type === "summary" ? (
+          <details key={i} className="compacted">
+            <summary>早前的对话已压缩</summary>
+            <div className="text muted">{turn.text}</div>
+          </details>
         ) : (
           <AssistantView key={i} turn={turn} live={running && i === turns.length - 1} actions={actions} />
         ),

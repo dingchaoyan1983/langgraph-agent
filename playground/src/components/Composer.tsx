@@ -7,11 +7,17 @@ export function Composer({
   running,
   onSend,
   onStop,
+  onCompact,
+  canCompact,
+  compacting,
 }: {
   running: boolean;
   /** Resolves to `false` when the engine would not take the message, so it is kept for another try. */
   onSend: (text: string, files: OutgoingAttachment[]) => Promise<boolean>;
   onStop: () => void;
+  onCompact: () => void;
+  canCompact: boolean;
+  compacting: boolean;
 }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<OutgoingAttachment[]>([]);
@@ -69,6 +75,10 @@ export function Composer({
         <button type="button" className="composer-button" aria-label="添加附件" title="添加附件" onClick={() => picker.current?.click()} disabled={running}>
           <Paperclip size={18} aria-hidden />
         </button>
+        <button type="button" onClick={onCompact} disabled={!canCompact || running || compacting} title="把此前的对话压成摘要，模型之后只读摘要和新消息">
+          {compacting ? "压缩中…" : "压缩"}
+        </button>
+        <textarea value={text} onChange={(e) => setText(e.target.value)} onKeyDown={key} rows={2} placeholder="输入消息，Enter 发送，Shift+Enter 换行" disabled={running} />
         {running ? (
           <button type="button" className="composer-button danger" aria-label="停止" title="停止生成" onClick={onStop}>
             <Square size={15} fill="currentColor" aria-hidden />
