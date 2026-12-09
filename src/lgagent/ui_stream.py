@@ -44,9 +44,13 @@ class RunStream(StreamContext):
     async def feed(self, mode: str, chunk: Any) -> None:
         if mode == "messages":
             message, meta = chunk
-            if meta.get("langgraph_node") == "agent" and message.text:
-                await self.agent_step()
-                await self.write_text(message.text)
+            if meta.get("langgraph_node") == "agent":
+                if reasoning := message.additional_kwargs.get("reasoning_content"):
+                    await self.agent_step()
+                    await self.write_reasoning(reasoning)
+                if message.text:
+                    await self.agent_step()
+                    await self.write_text(message.text)
         elif mode == "updates":
             for node, update in chunk.items():
                 await self.update(node, update)
@@ -67,10 +71,13 @@ class RunStream(StreamContext):
                 await self.new_step()
             elif kind == "text":
                 await self.write_text(part["text"])
+            elif kind == "reasoning":
+                await self.write_reasoning(part["text"])
             elif kind == "data-topic-blocked":
                 await self.write_data("topic-blocked", part["data"])
             elif kind.startswith("tool-"):
                 await self._ensure_text_closed()
+                await self._ensure_reasoning_closed()
                 call_id = part["toolCallId"]
                 self.write_event_to_stream(ToolInputStartEvent(toolCallId=call_id, toolName=kind.removeprefix("tool-")))
                 self.write_event_to_stream(ToolInputAvailableEvent(toolCallId=call_id, toolName=kind.removeprefix("tool-"), input=part["input"], providerMetadata=part["callProviderMetadata"]))
@@ -201,6 +208,8 @@ def history(messages: list[BaseMessage], *, session_id: str) -> list[dict]:
             reply["parts"].append({"type": "step-start"})
             if message.additional_kwargs.get("blocked"):
                 reply["parts"].append({"type": "data-topic-blocked", "data": {"text": message.text}})
+            if reasoning := message.additional_kwargs.get("reasoning_content"):
+                reply["parts"].append({"type": "reasoning", "text": reasoning, "state": "done"})
             if message.text:
                 reply["parts"].append({"type": "text", "text": message.text})
             reply["parts"].extend(_tool_part(message, call, answers.get(call["id"])) for call in message.tool_calls)

@@ -418,6 +418,16 @@ main header h2 {
   padding-left: 8px;
 }
 
+.reasoning {
+  margin: 6px 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+}
+
+.reasoning summary {
+  cursor: pointer;
+}
+
 .form-card {
   margin: 6px 0;
   border: 1px solid #fdba74;

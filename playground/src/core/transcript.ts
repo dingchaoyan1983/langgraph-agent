@@ -19,7 +19,7 @@ export type ToolCall = {
   form?: FormState;
 } & KindInfo;
 
-export type Block = { type: "text"; text: string; blocked?: true } | { type: "tool"; call: ToolCall };
+export type Block = { type: "text"; text: string; blocked?: true } | { type: "tool"; call: ToolCall } | { type: "reasoning"; text: string; streaming: boolean };
 export type Work = Record<string, Block[]>;
 
 /** One more frame of a Subagent's work: words join the text before them, a call starts running, a result finishes the call it names. */
@@ -114,7 +114,9 @@ function assistantTurn(message: UIMessage, view: View): AssistantTurn {
   let blocked = false;
   for (const part of message.parts) {
     if (part.type === "data-topic-blocked") blocked = true;
-    else if (part.type === "text") {
+    else if (part.type === "reasoning") {
+      if (part.text) blocks.push({ type: "reasoning", text: part.text, streaming: part.state === "streaming" });
+    } else if (part.type === "text") {
       if (part.text) blocks.push({ type: "text", text: part.text, ...(blocked ? { blocked: true as const } : {}) });
       blocked = false;
     } else if (isTool(part)) blocks.push({ type: "tool", call: callOf(part, tasks, view.work) });
@@ -135,7 +137,10 @@ export function toTurns(messages: UIMessage[], view: View): Turn[] {
     if (view.end) {
       last.end = view.end;
       last.error = view.error;
-      for (const block of last.blocks) if (block.type === "tool" && block.call.status === "running") block.call.status = "stopped";
+      for (const block of last.blocks) {
+        if (block.type === "tool" && block.call.status === "running") block.call.status = "stopped";
+        else if (block.type === "reasoning") block.streaming = false;
+      }
     }
   }
   return turns;

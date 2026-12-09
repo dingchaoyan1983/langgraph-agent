@@ -61,6 +61,20 @@ describe("toTurns", () => {
     expect(((turn.blocks[0] as any).call.task.blocks[0] as any).call.status).toBe("stopped");
   });
 
+  it("shows a reasoning part as a block of its own, open while it streams", () => {
+    const turn = lastTurn([user("go"), reply({ type: "reasoning", text: "hm", state: "streaming" }, { type: "reasoning", text: "so", state: "done" }, { type: "reasoning", text: "", state: "done" }, { type: "text", text: "ok" })]);
+    expect(turn.blocks).toEqual([
+      { type: "reasoning", text: "hm", streaming: true },
+      { type: "reasoning", text: "so", streaming: false },
+      { type: "text", text: "ok" },
+    ]);
+  });
+
+  it("does not leave the reasoning of a Run that was cut short open", () => {
+    const turn = lastTurn([user("go"), reply({ type: "reasoning", text: "hm", state: "streaming" })], { ...view, end: "interrupted" });
+    expect(turn.blocks).toEqual([{ type: "reasoning", text: "hm", streaming: false }]);
+  });
+
   it("says how a Run that was cut short ended, and leaves its running calls stopped", () => {
     const turn = lastTurn([user("go"), reply(tool("slow", "input-available"))], { ...view, end: "interrupted" });
     expect([turn.end, (turn.blocks[0] as any).call.status]).toEqual(["interrupted", "stopped"]);
@@ -86,7 +100,7 @@ describe("addWork", () => {
 
   it("joins words that follow each other into one text, and starts another after a call", () => {
     const work = run(delta("fo"), delta("und "), call("k1", "grep"), delta("done"));
-    expect(work.c1.map((b) => (b.type === "text" ? b.text : b.call.name))).toEqual(["found ", "grep", "done"]);
+    expect(work.c1.map((b) => (b.type === "tool" ? b.call.name : b.type === "text" ? b.text : ""))).toEqual(["found ", "grep", "done"]);
   });
 
   it("pairs a result with its call by the call's id, not its name", () => {

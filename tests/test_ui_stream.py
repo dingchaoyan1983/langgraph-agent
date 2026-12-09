@@ -11,8 +11,9 @@ from lgagent.sessions import SessionInfo
 from lgagent.ui_stream import BadMessage, encode, history, session_json, user_message
 
 
-def agent_chunk(text):
-    return ("messages", (AIMessageChunk(content=text), {"langgraph_node": "agent"}))
+def agent_chunk(text, reasoning=""):
+    extra = {"reasoning_content": reasoning} if reasoning else {}
+    return ("messages", (AIMessageChunk(content=text, additional_kwargs=extra), {"langgraph_node": "agent"}))
 
 
 def update(node, *messages):
@@ -244,3 +245,26 @@ def test_a_request_it_cannot_read_is_a_bad_message(body):
 def test_a_session_becomes_json_with_iso_times():
     info = SessionInfo("s1", "a title", 1_700_000_000.0, 1_700_000_060.5, running=True)
     assert session_json(info) == {"id": "s1", "title": "a title", "created_at": "2023-11-14T22:13:20+00:00", "updated_at": "2023-11-14T22:14:20.500000+00:00", "running": True}
+
+
+async def test_the_reasoning_comes_before_the_answer_in_the_same_step():
+    frames = await run(agent_chunk("", "We "), agent_chunk("", "need"), agent_chunk("ok"))
+    assert kinds(frames) == ["start", "start-step", "reasoning-start", "reasoning-delta", "reasoning-delta", "reasoning-end", "text-start", "text-delta", "text-end", "finish-step", "finish"]
+    assert "".join(f["delta"] for f in frames if f["type"] == "reasoning-delta") == "We need"
+
+
+async def test_the_reasoning_of_a_step_that_calls_a_tool_is_closed_before_the_call():
+    frames = await run(agent_chunk("", "hm"), update("agent", calls(("c1", "add", {}))))
+    assert kinds(frames)[:6] == ["start", "start-step", "reasoning-start", "reasoning-delta", "reasoning-end", "tool-input-start"]
+
+
+def test_the_stored_reasoning_is_a_part_before_the_text_of_its_step():
+    stored = [HumanMessage("hi", id="u1"), AIMessage("answer", id="m2", additional_kwargs={"reasoning_content": "because"})]
+    [_, reply] = history(stored, session_id="s1")
+    assert reply["parts"] == [{"type": "step-start"}, {"type": "reasoning", "text": "because", "state": "done"}, {"type": "text", "text": "answer"}]
+
+
+async def test_a_replay_that_starts_in_a_reply_gives_its_reasoning_again():
+    asking = AIMessage("", id="m2", additional_kwargs={"reasoning_content": "hm"}, tool_calls=[{"id": "f1", "name": "AskForm", "args": {"fields": []}, "type": "tool_call"}])
+    frames = await run(("history", [HumanMessage("hi", id="u1"), asking]), update("ask_form", ToolMessage("{}", tool_call_id="f1", name="AskForm")), agent_chunk("thanks"))
+    assert kinds(frames)[:7] == ["start", "start-step", "reasoning-start", "reasoning-delta", "reasoning-end", "tool-input-start", "tool-input-available"]

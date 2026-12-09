@@ -46,7 +46,7 @@ function SubagentView({ task }: { task: Task }) {
       <div>
         <strong>{task.title}</strong> <Status status={TASK_STATUS[task.status]} />{" "}
         <small className="muted">
-          ??? {task.toolCount} ???{task.lastTool ? `????${task.lastTool}` : ""}
+          已调用 {task.toolCount} 个工具{task.lastTool ? `，最近：${task.lastTool}` : ""}
         </small>
       </div>
       {task.blocks.map((block, i) => (
@@ -82,6 +82,14 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
 
 function BlockView({ block, actions }: { block: Block; actions: Actions | null }) {
   if (block.type === "tool") return <ToolCard call={block.call} actions={actions} />;
+  if (block.type === "reasoning") {
+    return (
+      <details className="reasoning" open={block.streaming}>
+        <summary>{block.streaming ? "思考中…" : "思考过程"}</summary>
+        <div className="text muted">{block.text}</div>
+      </details>
+    );
+  }
   return (
     <div className="text">
       {block.blocked && (

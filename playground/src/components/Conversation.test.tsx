@@ -198,8 +198,26 @@ describe("Conversation", () => {
     expect(screen.getByText("found it")).toBeTruthy();
     expect(screen.getByText("grep")).toBeTruthy();
     expect(screen.getByText("3 hits")).toBeTruthy();
-    expect(screen.getByText("??? 1 ???????grep")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "?? Subagent ???" })).toBeNull();
+    expect(screen.getByText("已调用 1 个工具，最近：grep")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "查看 Subagent 的过程" })).toBeNull();
+  });
+
+  it("shows the reasoning of a reply, collapsed once it is over", async () => {
+    mount(() =>
+      sse(
+        start,
+        { type: "reasoning-start", id: "r" },
+        { type: "reasoning-delta", id: "r", delta: "let me think" },
+        { type: "reasoning-end", id: "r" },
+        ...text("the answer"),
+        finish,
+      ),
+    );
+    say("hi");
+    const summary = await screen.findByText("思考过程");
+    expect(screen.getByText("let me think")).toBeTruthy();
+    expect(screen.getByText("the answer")).toBeTruthy();
+    expect(summary.closest("details")!.hasAttribute("open")).toBe(false);
   });
 
   it("tells the user which MCP server needs authorization, and sends them to it", async () => {
