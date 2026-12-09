@@ -1,3 +1,4 @@
+import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import { useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { ACCEPT, LIMITS, checkFile, formatSize, readFile } from "../core/attachments.ts";
 import type { OutgoingAttachment } from "../core/types.ts";
@@ -54,27 +55,27 @@ export function Composer({
         <div className="chips">
           {files.map((f, i) => (
             <span key={i} className="chip">
-              📎 {f.name} <small>{formatSize(Math.floor((f.data.length * 3) / 4))}</small>{" "}
+              <Paperclip size={14} aria-hidden /> <span className="composer-filename">{f.name}</span> <small>{formatSize(Math.floor((f.data.length * 3) / 4))}</small>
               <button type="button" aria-label={`移除 ${f.name}`} onClick={() => setFiles((list) => list.filter((_, j) => j !== i))}>
-                ✕
+                <X size={14} aria-hidden />
               </button>
             </span>
           ))}
         </div>
       )}
-      <div className="row">
+      <textarea aria-label="消息" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={key} rows={2} placeholder="输入消息…" disabled={running} />
+      <div className="composer-bar">
         <input ref={picker} type="file" multiple hidden accept={ACCEPT} onChange={pick} aria-label="添加附件" />
-        <button type="button" onClick={() => picker.current?.click()} disabled={running}>
-          📎
+        <button type="button" className="composer-button" aria-label="添加附件" title="添加附件" onClick={() => picker.current?.click()} disabled={running}>
+          <Paperclip size={18} aria-hidden />
         </button>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} onKeyDown={key} rows={2} placeholder="输入消息，Enter 发送，Shift+Enter 换行" disabled={running} />
         {running ? (
-          <button type="button" className="danger" onClick={onStop}>
-            停止
+          <button type="button" className="composer-button danger" aria-label="停止" title="停止生成" onClick={onStop}>
+            <Square size={15} fill="currentColor" aria-hidden />
           </button>
         ) : (
-          <button type="button" className="primary" onClick={send} disabled={!text.trim() && files.length === 0}>
-            发送
+          <button type="button" className="composer-button primary" aria-label="发送" title="发送" onClick={send} disabled={!text.trim() && files.length === 0}>
+            <ArrowUp size={20} aria-hidden />
           </button>
         )}
       </div>

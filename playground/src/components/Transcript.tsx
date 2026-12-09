@@ -1,3 +1,6 @@
+import { BrainCircuit, ChevronRight } from "lucide-react";
+import { Streamdown } from "streamdown";
+import "streamdown/styles.css";
 import { errorText, type AssistantTurn, type Block, type Task, type ToolCall, type Turn } from "../core/transcript.ts";
 import { AttachmentChips } from "./Attachments.tsx";
 import { FormCard } from "./FormCard.tsx";
@@ -61,7 +64,8 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
   return (
     <details className={`call ${call.kind}`} open={asking || (call.kind === "subagent" && (call.status === "running" || call.task !== undefined))}>
       <summary>
-        <KindBadge kind={call.kind} server={call.server} /> <code>{call.name}</code> <small className="muted">{short(call.args)}</small> <Status status={label(call)} />
+        <ChevronRight className="trace-chevron" size={14} aria-hidden />
+        <KindBadge kind={call.kind} server={call.server} /> <code>{call.name}</code> <small className="call-args muted">{short(call.args)}</small> <Status status={label(call)} />
       </summary>
       {call.task && <SubagentView task={call.task} />}
       {call.form && actions && (
@@ -80,26 +84,18 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
   );
 }
 
-function BlockView({ block, actions }: { block: Block; actions: Actions | null }) {
+function BlockView({ block, actions, live = false }: { block: Block; actions: Actions | null; live?: boolean }) {
   if (block.type === "tool") return <ToolCard call={block.call} actions={actions} />;
   if (block.type === "reasoning") {
     return (
       <details className="reasoning" open={block.streaming}>
-        <summary>{block.streaming ? "思考中…" : "思考过程"}</summary>
+        <summary><ChevronRight className="trace-chevron" size={14} aria-hidden /><BrainCircuit size={15} aria-hidden />{block.streaming ? "思考中…" : "思考过程"}</summary>
         <div className="text muted">{block.text}</div>
       </details>
     );
   }
-  return (
-    <div className="text">
-      {block.blocked && (
-        <>
-          <span className="badge blocked-badge">已拦截</span>{" "}
-        </>
-      )}
-      {block.text}
-    </div>
-  );
+  if (block.blocked) return <div className="text"><span className="badge blocked-badge">已拦截</span>{" "}{block.text}</div>;
+  return <Streamdown className="message-markdown" mode={live ? "streaming" : "static"} isAnimating={live} controls={false}>{block.text}</Streamdown>;
 }
 
 function AssistantView({ turn, live, actions }: { turn: AssistantTurn; live: boolean; actions: Actions }) {
@@ -107,7 +103,7 @@ function AssistantView({ turn, live, actions }: { turn: AssistantTurn; live: boo
   return (
     <div className="turn assistant">
       {turn.blocks.map((block, i) => (
-        <BlockView key={i} block={block} actions={actions} />
+        <BlockView key={i} block={block} actions={actions} live={live && i === turn.blocks.length - 1} />
       ))}
       {turn.needsAuth.map((server) => (
         <p key={server} className="notice">

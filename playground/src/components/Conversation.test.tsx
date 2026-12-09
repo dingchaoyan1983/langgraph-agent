@@ -78,6 +78,15 @@ describe("Conversation", () => {
     expect(page.seen[0].body.messages[0].parts).toEqual([{ type: "file", mediaType: "text/plain", filename: "a.txt", url: "data:text/plain;base64,aGVsbG8=" }]);
   });
 
+  it("renders assistant Markdown as structured content without interpreting user text", async () => {
+    mount(() => sse(start, ...text("**Ready**\n\n| File |\n| --- |\n| notes.md |\n\n```text\nhello\n```"), finish));
+    say("**literal**");
+    expect(await screen.findByText("Ready", { selector: '[data-streamdown="strong"]' })).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(document.querySelector(".message-markdown pre")?.textContent).toContain("hello");
+    expect(screen.getByText("**literal**")).toBeTruthy();
+  });
+
   it("takes the message back into the composer when the engine refuses it", async () => {
     mount(() => refusal(409, "the session is busy"));
     say("hi");
