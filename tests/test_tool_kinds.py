@@ -23,11 +23,11 @@ def an_mcp_tool(name, server):
     return tool
 
 
-def test_every_tool_the_model_can_call_has_a_kind(tmp_path):
+def test_every_tool_the_model_can_call_has_a_kind(tmp_path, builtin_add):
     skill = tmp_path / "s"
     skill.mkdir()
     (skill / "SKILL.md").write_text("---\nname: s\ndescription: A skill.\n---\nbody", encoding="utf-8")
-    toolset = Toolset([*TOOLS, skill_tool(load_skills(tmp_path)), an_mcp_tool("my_web_echo", "my_web")])
+    toolset = Toolset([builtin_add, skill_tool(load_skills(tmp_path)), an_mcp_tool("my_web_echo", "my_web")])
     assert toolset.kind_of("add") == ToolKind("builtin")
     assert toolset.kind_of("Skill") == ToolKind("skill")
     assert toolset.kind_of("my_web_echo") == ToolKind("mcp", "my_web")
@@ -36,8 +36,8 @@ def test_every_tool_the_model_can_call_has_a_kind(tmp_path):
     assert toolset.kind_of("made_up") == ToolKind("unknown")
 
 
-async def test_a_tool_result_says_what_kind_of_tool_made_it():
-    toolset = Toolset([*TOOLS, an_mcp_tool("my_web_echo", "my_web")])
+async def test_a_tool_result_says_what_kind_of_tool_made_it(builtin_add):
+    toolset = Toolset([builtin_add, an_mcp_tool("my_web_echo", "my_web")])
     for name, args, kind in [("add", {"a": 1, "b": 2}, {"kind": "builtin"}), ("my_web_echo", {}, {"kind": "mcp", "server": "my_web"}), ("made_up", {}, {"kind": "unknown"})]:
         message = await call_tool(toolset, {"id": "c1", "name": name, "args": args})
         assert message.additional_kwargs["tool_kind"] == kind
@@ -85,7 +85,7 @@ async def stamps(engine, session="s1"):
     return called[0].additional_kwargs["tool_kinds"], {m.tool_call_id: m.additional_kwargs["tool_kind"] for m in results}
 
 
-async def test_a_built_in_and_a_made_up_tool_are_told_apart(db):
+async def test_a_built_in_and_a_made_up_tool_are_told_apart(db, builtin_add):
     async with Engine.open(db, calling_once(("c1", "add", {"a": 1, "b": 2}), ("c2", "nope", {}))) as engine:
         await drain(engine.send("s1", "go", user_id=USER))
         called, results = await stamps(engine)
@@ -111,7 +111,7 @@ async def test_an_mcp_tool_says_which_server_even_when_the_server_name_has_an_un
     assert called == results == {"c1": {"kind": "mcp", "server": "my_web"}}
 
 
-async def test_a_subagent_task_and_what_the_subagent_calls_are_both_stamped(db):
+async def test_a_subagent_task_and_what_the_subagent_calls_are_both_stamped(db, builtin_add):
     def respond(messages):
         if is_subagent(messages):
             return ai("sub done") if isinstance(messages[-1], ToolMessage) else calls(("s1", "add", {"a": 1, "b": 2}))
@@ -153,8 +153,8 @@ def test_the_kind_of_a_call_or_result_is_read_from_the_message_and_unknown_when_
     assert kind_of_result(ToolMessage("x", tool_call_id="c1")) == {"kind": "unknown"}
 
 
-def test_a_subagent_has_no_task_or_form_tool_of_its_own():
-    toolset = Toolset(TOOLS)
+def test_a_subagent_has_no_task_or_form_tool_of_its_own(builtin_add):
+    toolset = Toolset([builtin_add])
     assert (toolset.kind_of("Task"), toolset.kind_of("AskForm")) == (SUBAGENT, FORM)
     assert (toolset.kind_of("Task", subagent=True), toolset.kind_of("AskForm", subagent=True)) == (ToolKind("unknown"),) * 2
     assert toolset.kind_of("add", subagent=True) == ToolKind("builtin")

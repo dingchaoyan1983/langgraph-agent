@@ -585,13 +585,13 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "ai-sdk-stream-python" },
+    { name = "fastapi" },
     { name = "langchain-mcp-adapters" },
     { name = "langchain-openai" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint-sqlite" },
     { name = "mcp" },
     { name = "pyyaml" },
-    { name = "starlette" },
     { name = "uvicorn" },
 ]
 
@@ -604,13 +604,13 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "ai-sdk-stream-python", specifier = "==0.4.1" },
+    { name = "fastapi", specifier = ">=0.165.2" },
     { name = "langchain-mcp-adapters", specifier = ">=0.3.2" },
     { name = "langchain-openai", specifier = ">=1.8" },
     { name = "langgraph", specifier = ">=1.2" },
     { name = "langgraph-checkpoint-sqlite", specifier = ">=3.1" },
     { name = "mcp", specifier = ">=1.30,<2" },
     { name = "pyyaml", specifier = ">=6.0.4" },
-    { name = "starlette", specifier = ">=1.0" },
     { name = "uvicorn", specifier = ">=0.40" },
 ]
 

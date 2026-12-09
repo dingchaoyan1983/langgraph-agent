@@ -31,6 +31,25 @@ async def test_health_needs_no_user(db):
         assert (response.status_code, response.json()) == (200, {"status": "ok"})
 
 
+async def test_fastapi_default_docs_and_openapi_are_available(db):
+    async with serving(db, hello()) as (http, _):
+        assert (await http.get("/docs")).status_code == 200
+        assert (await http.get("/redoc")).status_code == 200
+        schema = (await http.get("/openapi.json")).json()
+        assert "/sessions/{session_id}/chat" in schema["paths"]
+        operation = schema["paths"]["/sessions/{session_id}/chat"]["post"]
+        chat_parameters = {parameter["name"]: parameter for parameter in operation["parameters"]}
+        assert chat_parameters["session_id"]["in"] == "path" and chat_parameters["session_id"]["required"] is True
+        assert chat_parameters["X-User-Id"]["in"] == "header" and chat_parameters["X-User-Id"]["required"] is True
+        request_body = operation["requestBody"]
+        assert "messages" in request_body["content"]["application/json"]["schema"]["properties"]
+        validation_schema = operation["responses"]["422"]["content"]["application/json"]["schema"]
+        assert validation_schema["required"] == ["detail"]
+        assert validation_schema["properties"]["detail"]["type"] == "array"
+        list_parameters = schema["paths"]["/sessions"]["get"]["parameters"]
+        assert {parameter["name"] for parameter in list_parameters} == {"limit", "cursor", "X-User-Id"}
+
+
 async def test_a_request_without_a_user_is_refused(db):
     async with serving(db, hello()) as (http, _):
         response = await http.get("/sessions/s1/messages", headers={"X-User-Id": ""})
@@ -122,7 +141,7 @@ async def test_the_old_messages_route_no_longer_accepts_a_post(db):
         assert (await http.post("/sessions/s1/messages", json=user_message("hi"))).status_code == 405
 
 
-async def test_a_tool_run_streams_the_call_the_result_and_the_answer(db):
+async def test_a_tool_run_streams_the_call_the_result_and_the_answer(db, builtin_add):
     def respond(messages):
         if isinstance(messages[-1], ToolMessage):
             return ai(f"sum={messages[-1].content}")
@@ -192,14 +211,16 @@ async def test_a_form_can_be_cancelled_without_a_body(db):
 async def test_a_bad_message_body_is_refused(db, request_body):
     async with serving(db, hello()) as (http, _):
         response = await http.post("/sessions/s1/chat", **request_body)
-        assert response.status_code == 400 and "error" in response.json()
+        assert response.status_code == 422 and "detail" in response.json()
 
 
 @pytest.mark.parametrize("request_body", [{"json": {}}, {"json": {"answer": []}}, {"content": b"["}])
 async def test_a_bad_reply_body_is_refused(db, request_body):
     async with serving(db, form_model()) as (http, _):
         await http.post("/sessions/s1/chat", json=user_message("go"))
-        assert (await http.post("/sessions/s1/form/reply", **request_body)).status_code == 400
+        response = await http.post("/sessions/s1/form/reply", **request_body)
+        assert response.status_code == 422
+        assert "detail" in response.json()
 
 
 async def test_an_answer_that_does_not_fit_the_form_is_refused_and_the_form_stays(db):
@@ -297,7 +318,7 @@ async def test_an_interrupted_run_is_reported_and_can_be_resumed(db):
 async def test_a_body_nested_too_deeply_for_json_is_refused_not_a_server_error(db):
     async with serving(db, hello()) as (http, _):
         response = await http.post("/sessions/s1/chat", content=b"[" * 200000)
-        assert response.status_code == 400 and "error" in response.json()
+        assert response.status_code == 422 and "detail" in response.json()
 
 
 def a_source(*items, then=None, closed=None):
@@ -355,7 +376,7 @@ async def test_routes_that_take_small_bodies_refuse_large_ones(db, path):
         assert (response.status_code, response.json()) == (413, {"error": "the body is too large"})
 
 
-async def test_the_history_says_what_kind_of_tool_each_call_and_result_was(db):
+async def test_the_history_says_what_kind_of_tool_each_call_and_result_was(db, builtin_add):
     def respond(messages):
         if isinstance(messages[-1], ToolMessage):
             return ai("done")

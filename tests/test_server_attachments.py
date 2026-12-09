@@ -72,7 +72,8 @@ async def test_a_message_can_be_just_files(db):
 )
 async def test_a_malformed_message_body_is_refused(db, body):
     async with serving(db, hello()) as (http, _):
-        assert (await http.post("/sessions/s1/chat", json=body)).status_code == 400
+        response = await http.post("/sessions/s1/chat", json=body)
+        assert response.status_code == 422 and "detail" in response.json()
         assert (await http.get("/sessions")).json()["sessions"] == []
 
 
@@ -169,5 +170,5 @@ async def test_a_name_that_is_not_text_is_refused_and_starts_no_session(db):
     body = b'{"messages": [{"role": "user", "parts": [{"type": "file", "filename": "\\ud800.txt", "url": "data:text/plain;base64,eA=="}]}]}'
     async with serving(db, hello()) as (http, _):
         response = await http.post("/sessions/s1/chat", content=body, headers={"Content-Type": "application/json"})
-        assert response.status_code == 400 and "valid text" in response.json()["error"]
+        assert response.status_code == 422 and "detail" in response.json()
         assert (await http.get("/sessions")).json()["sessions"] == []

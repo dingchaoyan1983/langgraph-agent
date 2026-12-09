@@ -27,7 +27,7 @@ async def say(http, text, session="s1"):
 async def test_the_tools_message_shows_every_kind_of_tool_but_a_subagent(db, root):
     async with serving(db, make_model(), root=root) as (http, _):
         events = await say(http, "use all the tools")
-        assert calls_of(events) == [("add", "builtin", None), ("Skill", "skill", None), ("my_web_echo", "mcp", "my_web"), ("made_up_tool", "unknown", None)]
+        assert calls_of(events) == [("list_dir", "builtin", None), ("Skill", "skill", None), ("my_web_echo", "mcp", "my_web"), ("made_up_tool", "unknown", None)]
         assert events[-1]["type"] == "finish"
 
 
@@ -36,7 +36,7 @@ async def test_the_subagent_message_shows_a_subagent_that_uses_tools(db, root):
         events = await say(http, "delegate to a subagent")
         snapshots = [e["data"] for e in events if e["type"] == "data-subagent"]
         assert [s["status"] for s in snapshots] == ["running", "running", "running", "completed"]
-        assert (snapshots[-1]["title"], snapshots[-1]["toolCount"], snapshots[-1]["lastTool"]) == ("add numbers", 2, "my_web_echo")
+        assert (snapshots[-1]["title"], snapshots[-1]["toolCount"], snapshots[-1]["lastTool"]) == ("list workspace files", 2, "my_web_echo")
 
 
 async def test_the_form_message_asks_a_form_and_goes_on_after_the_answer(db, root):

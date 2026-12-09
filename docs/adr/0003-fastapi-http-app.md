@@ -1,0 +1,3 @@
+# Use FastAPI for the HTTP application
+
+Replace the Starlette application layer with FastAPI while keeping the LangGraph Engine and existing business behavior unchanged. Use Pydantic models for fixed-shape request bodies, FastAPI's default `422` validation responses and OpenAPI routes (`/docs`, `/redoc`, `/openapi.json`), and manage the Engine through FastAPI's lifespan; preserve the existing SSE/UIMessageStream, OAuth callback, identity checks, and run cancellation/disconnect semantics.

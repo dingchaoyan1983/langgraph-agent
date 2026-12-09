@@ -4,6 +4,7 @@ import pytest
 
 from fakes import FakeModel, ai
 from http_helpers import serving, user_message
+from lgagent.engine import Engine
 from lgagent.server import create_app
 
 BOB = {"X-User-Id": "bob"}
@@ -109,7 +110,7 @@ async def test_a_file_of_a_conversation_with_no_recorded_owner_cannot_be_fetched
 async def test_every_route_on_a_session_hides_whether_it_exists_except_the_one_that_creates_it(db):
     """So that a route added later cannot forget the check."""
     async with serving(db, hello()) as (http, engine):
-        routes = [r for r in create_app(engine).routes if "{session_id}" in r.path]
+        routes = [r for r in create_app(lambda: Engine.open(db, hello())).routes if "{session_id}" in r.path]
         assert len(routes) >= 11  # the list below would otherwise quietly shrink to nothing
         for route in routes:
             for method in sorted(route.methods - {"HEAD"}):

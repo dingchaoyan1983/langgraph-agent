@@ -125,7 +125,8 @@ async def test_a_server_that_cannot_be_authorized_is_not_found(db, root, oauth_u
 async def test_a_bad_complete_body_is_refused(db, root, oauth_url, body):
     write_servers(root, demo(oauth_url))
     async with serve(db, root) as (http, _):
-        assert (await http.post("/mcp/demo/authorize/complete", **body)).status_code == 400
+        response = await http.post("/mcp/demo/authorize/complete", **body)
+        assert response.status_code == 422 and "detail" in response.json()
 
 
 async def test_the_mcp_routes_need_a_valid_user(db, root, oauth_url):
@@ -154,11 +155,11 @@ async def test_a_user_can_add_and_remove_a_personal_server(db, root):
 @pytest.mark.parametrize(
     "body, status",
     [
-        ({"url": PUBLIC}, 400),
-        ({"name": 5, "url": PUBLIC}, 400),
+        ({"url": PUBLIC}, 422),
+        ({"name": 5, "url": PUBLIC}, 422),
         ({"name": "web"}, 400),
         ({"name": "web", "url": "http://93.184.216.34/mcp"}, 400),
-        ({"name": "web", "url": PUBLIC, "oauth": "yes"}, 400),
+        ({"name": "web", "url": PUBLIC, "oauth": "yes"}, 422),
         ({"name": "g", "url": PUBLIC}, 409),
     ],
 )

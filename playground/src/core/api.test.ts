@@ -57,6 +57,22 @@ describe("Api", () => {
     await expect(api.history("s1")).rejects.toMatchObject({ status: 502, message: "502 Bad Gateway" });
   });
 
+  it("formats validation errors with their body fields and reasons", async () => {
+    const { api } = fakeFetch(() => json({ detail: [
+      { loc: ["body", "callback_url"], msg: "Field required", input: "not shown" },
+      { loc: ["body"], msg: "Invalid JSON" },
+    ] }, 422));
+    await expect(api.mcpComplete("my web", "")).rejects.toMatchObject({
+      status: 422,
+      message: "Invalid request: callback_url: Field required; Invalid JSON",
+    });
+  });
+
+  it("falls back to the status when validation details are unusable", async () => {
+    const { api } = fakeFetch(() => json({ detail: [null, { msg: " " }, { msg: 42 }] }, 422));
+    await expect(api.mcpComplete("my web", "")).rejects.toMatchObject({ status: 422, message: "422" });
+  });
+
   it("interrupts and deletes a session", async () => {
     const { api, calls } = fakeFetch(() => new Response(null, { status: 204 }));
     await api.interrupt("s1");

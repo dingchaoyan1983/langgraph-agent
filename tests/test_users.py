@@ -48,7 +48,7 @@ async def test_without_a_root_the_model_gets_only_the_built_in_tools(db):
     model = FakeModel(respond=lambda m: ai("hi"))
     async with Engine.open(db, model) as engine:
         await drain(engine.send("s1", "hi", user_id="alice"))
-    assert set(model.bound[0]) == {"AskForm", "Task", "add"}
+    assert set(model.bound[0]) == {"AskForm", "Task"}
 
 
 async def test_users_see_the_global_skills_plus_only_their_own(db, root):

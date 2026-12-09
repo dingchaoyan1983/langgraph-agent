@@ -19,8 +19,8 @@ async def call(toolset, name, args=None) -> ToolMessage:
     return await call_tool(toolset, {"id": "c1", "name": name, "args": args or {}})
 
 
-async def test_a_plain_tool_result_becomes_text():
-    message = await call(Toolset(TOOLS), "add", {"a": 2, "b": 3})
+async def test_a_plain_tool_result_becomes_text(builtin_add):
+    message = await call(Toolset([builtin_add]), "add", {"a": 2, "b": 3})
     assert (message.content, message.status, message.tool_call_id, message.name) == ("5", "success", "c1", "add")
 
 

@@ -15,6 +15,15 @@ export async function errorText(res: Response): Promise<string> {
   try {
     const body = await res.json();
     if (typeof body?.error === "string") return body.error;
+    if (res.status === 422 && Array.isArray(body?.detail)) {
+      const messages = body.detail.flatMap((item: { msg?: unknown; loc?: unknown } | null) => {
+        if (typeof item?.msg !== "string" || !item.msg.trim()) return [];
+        const location = Array.isArray(item.loc) && item.loc[0] === "body" ? item.loc.slice(1) : [];
+        const field = location.filter((part: unknown) => typeof part === "string" || typeof part === "number").join(".");
+        return [field ? `${field}: ${item.msg}` : item.msg];
+      });
+      if (messages.length) return `Invalid request: ${messages.join("; ")}`;
+    }
   } catch {
     // not JSON: a proxy's page, say
   }

@@ -43,7 +43,7 @@ async def test_replies_to_a_plain_message(db):
         assert last_text(await engine.messages("s1", user_id=USER)) == "hello"
 
 
-async def test_runs_a_plain_tool_and_continues(db):
+async def test_runs_a_plain_tool_and_continues(db, builtin_add):
     def respond(messages):
         if isinstance(messages[-1], ToolMessage):
             return ai(f"sum={messages[-1].content}")
@@ -113,7 +113,7 @@ def progress_model():
     return FakeModel(respond=respond)
 
 
-async def test_subagent_progress_is_streamed_per_id(db):
+async def test_subagent_progress_is_streamed_per_id(db, builtin_add):
     async with Engine.open(db, progress_model()) as engine:
         items = await drain(engine.send("s1", "go", user_id=USER))
     t1 = by_id(items, "t1")
@@ -137,7 +137,7 @@ async def test_a_subagent_tool_call_and_its_result_share_a_call_id(db):
     assert result["status"] in ("success", "error")
 
 
-async def test_a_subagent_transcript_can_be_replayed_by_id_after_a_restart(db):
+async def test_a_subagent_transcript_can_be_replayed_by_id_after_a_restart(db, builtin_add):
     async with Engine.open(db, progress_model()) as engine:
         await drain(engine.send("s1", "go", user_id=USER))
     async with Engine.open(db, progress_model()) as engine:

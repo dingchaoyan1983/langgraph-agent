@@ -4,9 +4,22 @@ import sys
 import time
 
 import pytest
+from langchain_core.tools import tool
 
+from lgagent import catalog
 from mcp_helpers import SERVER
 from oauth_helpers import run_oauth_server
+
+
+@pytest.fixture
+def builtin_add(monkeypatch):
+    @tool
+    def add(a: int, b: int) -> int:
+        """Add two integers."""
+        return a + b
+
+    monkeypatch.setattr(catalog, "TOOLS", [*catalog.TOOLS, add])
+    return add
 
 
 @pytest.fixture(scope="session")

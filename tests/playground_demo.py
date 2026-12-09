@@ -55,17 +55,17 @@ def make_model() -> FakeModel:
             return ai(("Subagent: " if is_subagent(messages) else "The tools returned: ") + "; ".join(reversed(tail)))
         n = next(ids)
         if is_subagent(messages):
-            return calls((f"s{n}", "add", {"a": 4, "b": 5}), (f"s{n}b", "my_web_echo", {"text": "from the subagent"}))
+            return calls((f"s{n}", "list_dir", {}), (f"s{n}b", "my_web_echo", {"text": "from the subagent"}))
         text = last_text(messages)
         if "tools" in text:
             return calls(
-                (f"c{n}", "add", {"a": 2, "b": 3}),
+                (f"c{n}", "list_dir", {}),
                 (f"c{n}b", "Skill", {"name": "antd"}),
                 (f"c{n}c", "my_web_echo", {"text": "hello"}),
                 (f"c{n}d", "made_up_tool", {}),
             )
         if "subagent" in text:
-            return calls((f"t{n}", "Task", {"description": "add numbers", "prompt": "Compute 4+5, and say hello through my_web."}))
+            return calls((f"t{n}", "Task", {"description": "list workspace files", "prompt": "List the workspace files and say hello through my_web."}))
         if "form" in text:
             return calls((f"f{n}", "AskForm", FORM))
         if "whoami" in text:
@@ -111,10 +111,12 @@ async def serve(port: int) -> None:
         root = make_root(Path(tmp) / "agent-data", oauth_url)
         (root / "global" / "topics.md").write_text("Anything except the weather.", encoding="utf-8")
         redirect = f"http://127.0.0.1:{port}/oauth/callback"
-        async with Engine.open(str(Path(tmp) / "demo.db"), make_model(), guard_model=make_guard(), root=root, allow_private_urls=True, oauth_redirect_uri=redirect) as engine:
-            config = uvicorn.Config(create_app(engine), host="127.0.0.1", port=port, log_level="warning")
-            print(f"demo engine on http://127.0.0.1:{port}  (point the playground at it: LGAGENT_URL=http://127.0.0.1:{port})", flush=True)
-            await uvicorn.Server(config).serve()
+        def engine_factory():
+            return Engine.open(str(Path(tmp) / "demo.db"), make_model(), guard_model=make_guard(), root=root, allow_private_urls=True, oauth_redirect_uri=redirect)
+
+        config = uvicorn.Config(create_app(engine_factory), host="127.0.0.1", port=port, log_level="warning")
+        print(f"demo engine on http://127.0.0.1:{port}  (point the playground at it: LGAGENT_URL=http://127.0.0.1:{port})", flush=True)
+        await uvicorn.Server(config).serve()
 
 
 if __name__ == "__main__":

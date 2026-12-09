@@ -42,7 +42,11 @@ class Catalog:
     def _personal_dir(self, user_id: str) -> Path | None:
         folder = self._root / "users" / user_id
         # A case-insensitive filesystem would map `ALICE` onto the folder of `alice`, so only the exact name may use it.
-        return None if folder.exists() and folder.resolve().name != user_id else folder
+        if folder.exists() and (
+            folder.resolve().name != user_id or not any(entry.name == user_id for entry in folder.parent.iterdir())
+        ):
+            return None
+        return folder
 
     def _servers(self, user_id: str) -> list[McpServer]:
         if not self._root:
