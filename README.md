@@ -12,7 +12,42 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 
 终端命令：`/watch` 开关 Subagent 过程的实时显示（默认只显示开始与结束）、`/trace <id>` 回看某个 Subagent 的完整过程（id 见 `[task.started <id>]`）、`/resume` 续跑被中断的 Run（会话启动时若有未完成的 Run 会提示；直接发消息则放弃它）、`/topics <句子>` 用当前话题限制判断一句话（不写进 Session，打印 `allowed` 或 `blocked` 与理由）、`/exit` 退出。
 
-可选环境变量：`LG_MODEL`（默认 `deepseek-v4.1-flash-1017`）、`LG_BASE_URL`（默认 `https://www.dmxapi.cn/v1`）、`LG_MODEL_TIMEOUT`（模型请求超时秒数，默认 60）、`LG_GUARD_MODEL`（话题检查用的模型，缺省同 `LG_MODEL`；它要能看图，因为图片附件也会交给它判断）。
+## 配置总览
+
+### 环境变量
+
+| 变量 | 默认值 | 用途 |
+|---|---|---|
+| `DMXAPI_API_KEY` | 无，使用真实模型时必填 | 模型服务的 API Key；不要提交真实密钥。 |
+| `LG_MODEL` | `deepseek-v4.1-flash-1017` | 主模型名称。 |
+| `LG_BASE_URL` | `https://www.dmxapi.cn/v1` | OpenAI 兼容的模型服务地址。 |
+| `LG_MODEL_TIMEOUT` | `60` | 单次模型请求超时，单位为秒。 |
+| `LG_GUARD_MODEL` | 同 `LG_MODEL` | 话题检查模型；有图片附件时需要支持图片输入。 |
+| `LG_ROOT` | `./agent-data` | CLI 和 HTTP 服务读取配置、Skill 和用户工作区的数据目录。SQLite 仍使用当前工作目录下的 `sessions.db`。 |
+| `LG_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8765/callback` | 终端交互模式的 MCP OAuth 回调地址；HTTP 服务不用它。 |
+| `LG_PUBLIC_URL` | `http://127.0.0.1:<后端端口>` | 浏览器能访问的 HTTP 服务地址；MCP OAuth 回调为 `{地址}/oauth/callback`。`--public-url` 优先。 |
+| `LG_ENV_FILE` | `.env` | `scripts/serve.sh` 和 `scripts/dev.sh` 读取并导出的 Bash 配置文件，默认从仓库根目录读取。 |
+| `LG_HOST` | `127.0.0.1` | 启动脚本传给后端的监听地址；直接运行 `uv run lgagent serve` 时用 `--host`。 |
+| `LG_PORT` | `8000` | 启动脚本传给后端的监听端口；直接运行 `uv run lgagent serve` 时用 `--port`。 |
+| `LG_WEB_PORT` | `5174` | `scripts/dev.sh` 启动 Playground 的端口；直接在 Playground 运行 `pnpm dev` 时，Vite 默认用 `5173`。 |
+| `LGAGENT_URL` | `http://127.0.0.1:8000` | Vite 代理转发的后端地址；`scripts/dev.sh` 会根据 `LG_HOST` 和 `LG_PORT` 设置它。 |
+
+修改环境变量后，重启对应的 CLI、HTTP 服务或 Vite。用 `bash scripts/serve.sh` 或 `bash scripts/dev.sh` 启动时可以把变量写进 `.env`；直接运行 `uv run lgagent` 不会自动加载该文件。启动脚本会用 Bash `source` 读取配置，只使用可信文件。
+
+### 配置文件
+
+下列路径均相对于 `LG_ROOT`。全局配置放在 `global/`，个人配置放在 `users/<user_id>/`。
+
+| 路径 | 用途 |
+|---|---|
+| `global/shell.json` | 控制是否启用 `run_shell` 及可执行的命令，见[工作区与命令](#工作区与命令)。 |
+| `global/topics.md` | 限定 Agent 可回答的话题；不存在或为空则不检查。 |
+| `global/refusal.md` | 自定义话题拦截提示，见[话题限制](#话题限制)。 |
+| `global/mcp.json`、`users/<user_id>/mcp.json` | 全局和个人的 MCP 服务配置，见[用户、Skill 与 MCP](#用户skill-与-mcp)。 |
+| `global/skills/<name>/SKILL.md`、`users/<user_id>/skills/<name>/SKILL.md` | 全局和个人的 Skill。 |
+| `users/<user_id>/workspace/` | 用户工作区，不是配置文件；同一用户的所有 Session 共用。 |
+
+通过 Python 嵌入时，运行步数、超时和附件上限由 `Engine.open(...)` 参数配置，不是环境变量，见[引擎事件流](#引擎事件流约定)和[附件说明](#session-与附件)。
 
 ## 引擎事件流（约定）
 
@@ -94,11 +129,15 @@ agent-data/
 
 所有路径都相对工作区；绝对路径、盘符、`..`、符号链接和 junction 都会得到 `Invalid path`。大小写不同、撞上别人文件夹的用户 id（见上一节）没有工作区。
 
-**命令白名单**是 `global/shell.json`：
+**命令白名单**是 `$LG_ROOT/global/shell.json`，默认路径为 `agent-data/global/shell.json`，对该数据目录下的所有用户生效。先用最小白名单验证：
 
 ```json
-{"allowlist": ["ls", "cat", "echo", "pwd", "find", "grep", "rg", "head", "tail", "wc", "node", "npm", "pnpm", "yarn", "npx", "tsc", "git"]}
+{"allowlist": ["pwd"]}
 ```
+
+仅在可信的本地单用户环境或有独立隔离的部署中，可用 `{"allowlist": ["*"]}` 允许任意命令。
+
+修改白名单后无需重启服务。发一条新消息，让 Agent 用 `run_shell` 执行 `pwd` 即可验证；引擎在新 Run 开始时重新读取配置，正在运行的 Run 不会中途更新工具列表。
 
 文件不存在、损坏或列表为空时没有 `run_shell`。条目只能是命令名（不能带路径或空格），不合格的被跳过并记一条 warning。条目 `"*"` 表示允许任意命令，不再检查名单。命令用 `shlex` 切分后直接启动，**不经过 shell**，所以管道、重定向、`&&`、`;`、`$(...)` 都不生效；第一个词不在白名单里得到错误结果，并列出可用的命令。命令的 cwd 是工作区，环境变量只有 `PATH`、`LANG`、`LC_ALL`、`TZ`、`SYSTEMROOT`、`COMSPEC`、`PATHEXT`、`TEMP`、`TMP`，另外 `HOME` 和 `USERPROFILE` 指向工作区，服务进程里的其他变量（比如模型的 API key）不会传给命令。超过 60 秒（模型可以调低）就杀掉整棵进程树，输出最多 30,000 字符。非零退出码不是错误结果：输出和 `[exit code N]` 一起返回。
 
