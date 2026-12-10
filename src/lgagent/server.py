@@ -20,6 +20,8 @@ from .attachments import Attachment, AttachmentNotFound, InvalidAttachment
 from .catalog import InvalidServer, NoPersonalServer, UnknownServer
 from .cli import DB_PATH, ROOT
 from .engine import (
+    CannotCompact,
+    CompactionFailed,
     Engine,
     FormPending,
     InvalidSessionId,
@@ -111,6 +113,8 @@ _REFUSALS: dict[type[Exception], tuple[int, str | None]] = {
     FormPending: (409, "a form is waiting for an answer"),
     NoPendingForm: (409, "no form is waiting for an answer"),
     NothingToResume: (409, "nothing to resume"),
+    CannotCompact: (409, None),  # its text is ours
+    CompactionFailed: (502, "could not compress the conversation"),
     InvalidAnswer: (400, None),
     BadRequest: (400, None),
     BadMessage: (400, None),  # its text is ours
@@ -268,6 +272,11 @@ def create_app(engine_factory) -> FastAPI:
         return Response(status_code=204)
 
     @own
+    async def compact(request: Request, user_id: str) -> Response:
+        await engine_for(request).compact(request.path_params["session_id"], user_id=user_id)
+        return Response(status_code=204)
+
+    @own
     async def download(request: Request, user_id: str) -> Response:
         params = request.path_params
         stored = await engine_for(request).attachment(params["session_id"], params["attachment_id"], user_id=user_id)
@@ -382,6 +391,7 @@ def create_app(engine_factory) -> FastAPI:
         ("/sessions", list_sessions, ["GET"], None),
         ("/sessions/{session_id}", delete_session, ["DELETE"], None),
         ("/sessions/{session_id}/interrupt", interrupt, ["POST"], None),
+        ("/sessions/{session_id}/compact", compact, ["POST"], None),
         ("/sessions/{session_id}/messages", conversation, ["GET"], None),
         ("/sessions/{session_id}/attachments/{attachment_id}", download, ["GET"], None),
         ("/sessions/{session_id}/attachments/{attachment_id}/preview", preview, ["GET"], None),

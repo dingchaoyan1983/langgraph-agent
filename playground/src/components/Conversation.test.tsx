@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UIMessage } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Api } from "../core/api.ts";
+import { HttpError, type Api } from "../core/api.ts";
 import type { Opened } from "../core/chat.ts";
 import { chatLink } from "../core/transport.ts";
 import { Conversation } from "./Conversation.tsx";
@@ -27,7 +27,7 @@ const asking = [
 
 type Seen = { method: string; url: string; body: any };
 
-function mount(respond: (seen: Seen) => Response, over: { history?: Opened["history"]; running?: boolean; interrupted?: boolean } = {}) {
+function mount(respond: (seen: Seen) => Response, over: { history?: Opened["history"]; running?: boolean; interrupted?: boolean; onCompact?: () => Promise<Opened["history"]> } = {}) {
   const seen: Seen[] = [];
   const api = {
     currentUser: () => "alice",
@@ -43,6 +43,7 @@ function mount(respond: (seen: Seen) => Response, over: { history?: Opened["hist
     onRunEnded: vi.fn(),
     loadInterrupted: vi.fn(async () => over.interrupted ?? false),
     onAuthorize: vi.fn(),
+    onCompact: vi.fn(over.onCompact ?? (async () => ({ messages: [], interrupted: false }))),
   };
   const session: Opened = { id: "s1", key: 1, history: over.history ?? { messages: [], interrupted: false }, running: over.running ?? false };
   render(<Conversation session={session} title="t" link={chatLink(api)} {...props} />);
@@ -227,6 +228,53 @@ describe("Conversation", () => {
     expect(screen.getByText("let me think")).toBeTruthy();
     expect(screen.getByText("the answer")).toBeTruthy();
     expect(summary.closest("details")!.hasAttribute("open")).toBe(false);
+  });
+
+  it("compresses on request and shows the summary where the conversation was cut", async () => {
+    const before: UIMessage[] = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] },
+      { id: "a-u1", role: "assistant", parts: [{ type: "text", text: "yo" }] },
+    ];
+    const summary = { id: "s1", role: "system", parts: [{ type: "data-summary", data: { text: "the gist" } }] } as UIMessage;
+    const page = mount(() => sse(start, finish), { history: { messages: before, interrupted: false }, onCompact: async () => ({ messages: [...before, summary], interrupted: false }) });
+    fireEvent.click(screen.getByRole("button", { name: "压缩" }));
+    expect(await screen.findByText("早前的对话已压缩")).toBeTruthy();
+    expect(screen.getByText("the gist")).toBeTruthy();
+    expect(screen.getByText("hi")).toBeTruthy();
+    expect(page.onCompact).toHaveBeenCalledOnce();
+    await waitFor(() => expect((screen.getByRole("button", { name: "压缩" }) as HTMLButtonElement).disabled).toBe(true));
+  });
+
+  it("locks the message box while a compression is under way", async () => {
+    const before: UIMessage[] = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] },
+      { id: "a-u1", role: "assistant", parts: [{ type: "text", text: "yo" }] },
+    ];
+    let done!: (h: Opened["history"]) => void;
+    mount(() => sse(start, finish), { history: { messages: before, interrupted: false }, onCompact: () => new Promise((resolve) => (done = resolve)) });
+    fireEvent.click(screen.getByRole("button", { name: "压缩" }));
+    expect(await screen.findByRole("button", { name: "压缩中…" })).toBeTruthy();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+    done({ messages: before, interrupted: false });
+    await waitFor(() => expect((screen.getByRole("textbox") as HTMLTextAreaElement).disabled).toBe(false));
+  });
+
+  it("has nothing to compress in an empty conversation", () => {
+    mount(() => sse(start, finish));
+    expect((screen.getByRole("button", { name: "压缩" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("says why a compression was refused and leaves the conversation as it was", async () => {
+    const before: UIMessage[] = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] },
+      { id: "a-u1", role: "assistant", parts: [{ type: "text", text: "yo" }] },
+    ];
+    mount(() => sse(start, finish), { history: { messages: before, interrupted: false }, onCompact: async () => Promise.reject(new HttpError(502, "could not compress the conversation")) });
+    fireEvent.click(screen.getByRole("button", { name: "压缩" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("could not compress the conversation");
+    expect(screen.getByText("yo")).toBeTruthy();
+    expect(screen.queryByText("早前的对话已压缩")).toBeNull();
   });
 
   it("tells the user which MCP server needs authorization, and sends them to it", async () => {

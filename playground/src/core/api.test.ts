@@ -83,6 +83,12 @@ describe("Api", () => {
     ]);
   });
 
+  it("asks the engine to compress a session", async () => {
+    const { api, calls } = fakeFetch(() => new Response(null, { status: 204 }));
+    await api.compact("s1");
+    expect(calls[0]).toMatchObject({ url: "/sessions/s1/compact", method: "POST" });
+  });
+
   it("reads a stored conversation as messages", async () => {
     const { api, calls } = fakeFetch(() => json({ messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] }], interrupted: true }));
     expect(await api.history("s1")).toMatchObject({ messages: [{ id: "u1" }], interrupted: true });

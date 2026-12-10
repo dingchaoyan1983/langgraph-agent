@@ -51,7 +51,8 @@ export type AssistantTurn = {
   /** MCP servers the user has to authorize before a Run can use them. */
   needsAuth: string[];
 };
-export type Turn = UserTurn | AssistantTurn;
+export type SummaryTurn = { type: "summary"; text: string };
+export type Turn = UserTurn | AssistantTurn | SummaryTurn;
 
 /** What the page knows about the last Run that its messages do not say. */
 export type View = {
@@ -127,6 +128,7 @@ function assistantTurn(message: UIMessage, view: View): AssistantTurn {
 /** A conversation as the page shows it. What `view` says belongs to the last Run: a Run that was cut short leaves its running calls stopped. */
 export function toTurns(messages: UIMessage[], view: View): Turn[] {
   const turns = messages.map((message): Turn => {
+    if (message.role === "system") return { type: "summary", text: message.parts.flatMap((p) => (p.type === "data-summary" ? [(p as unknown as { data: { text: string } }).data.text] : [])).join("") };
     if (message.role !== "user") return assistantTurn(message, view);
     const text = message.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("");
     return { type: "user", text, attachments: message.parts.flatMap((p) => (p.type === "file" ? [fileRef(p)] : [])) };
@@ -144,6 +146,13 @@ export function toTurns(messages: UIMessage[], view: View): Turn[] {
     }
   }
   return turns;
+}
+
+/** Whether there is something to compress: a message after the last summary, and no question waiting for its answer. */
+export function canCompact(messages: UIMessage[]): boolean {
+  const last = messages.at(-1);
+  if (!last || last.role === "system") return false;
+  return !last.parts.some((p) => p.type === "tool-AskForm" && (p as { state?: string }).state === "input-available");
 }
 
 /** What to tell the user about a Run that ended in an error. */

@@ -6,6 +6,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
+from lgagent.compaction import SUMMARY_PROMPT
 from lgagent.subagent import SUBAGENT_PROMPT
 
 
@@ -66,3 +67,21 @@ def three_subagents():
         return calls(*[(f"t{i}", "Task", {"description": f"d{i}", "prompt": p}) for i, p in enumerate(["quick", "slow", "slow"], start=1)])
 
     return Staggered(respond=respond)
+
+
+def summarizing():
+    """A model that answers every message with "reply" and writes the summaries "S1", "S2", ...; the list holds the prompts it was asked to summarize."""
+    asked = []
+
+    def respond(messages):
+        if messages[0].content == SUMMARY_PROMPT:
+            asked.append(messages)
+            return ai(f"S{len(asked)}")
+        return ai("reply")
+
+    return FakeModel(respond=respond), asked
+
+
+def prompt_text(prompt: list[BaseMessage]) -> str:
+    """The words of a summary prompt's transcript."""
+    return "\n".join(b["text"] for b in prompt[1].content if b["type"] == "text")

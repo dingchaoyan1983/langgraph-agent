@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai";
 import { describe, expect, it } from "vitest";
-import { addWork, errorText, toTurns, type AssistantTurn, type View, type Work } from "./transcript.ts";
+import { addWork, canCompact, errorText, toTurns, type AssistantTurn, type View, type Work } from "./transcript.ts";
 
 const view: View = { work: {}, needsAuth: [] };
 const user = (text: string, ...parts: UIMessage["parts"]): UIMessage => ({ id: "u1", role: "user", parts: [{ type: "text", text }, ...parts] });
@@ -112,5 +112,23 @@ describe("addWork", () => {
   it("leaves the work alone for a frame it does not know", () => {
     const work = run(delta("a"));
     expect(addWork(work, { type: "data-subagent", data: { subtaskId: "c1" } })).toBe(work);
+  });
+});
+
+const summary = (text: string): UIMessage => ({ id: "s1", role: "system", parts: [{ type: "data-summary", data: { text } }] }) as UIMessage;
+
+describe("summaries", () => {
+  it("shows a summary as a turn of its own, where the conversation was compressed", () => {
+    expect(toTurns([user("hi"), reply({ type: "text", text: "yo" }), summary("the gist")], view).at(-1)).toEqual({ type: "summary", text: "the gist" });
+  });
+
+  it("can compress a conversation that has a message after its last summary and no question waiting", () => {
+    expect(canCompact([user("hi"), reply({ type: "text", text: "yo" })])).toBe(true);
+  });
+
+  it("cannot compress an empty conversation, one that was just compressed, or one with a question waiting", () => {
+    expect(canCompact([])).toBe(false);
+    expect(canCompact([user("hi"), reply({ type: "text", text: "yo" }), summary("S")])).toBe(false);
+    expect(canCompact([user("hi"), reply(tool("AskForm", "input-available"))])).toBe(false);
   });
 });

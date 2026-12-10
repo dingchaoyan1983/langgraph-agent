@@ -175,9 +175,10 @@ agent-data/
 | `POST /sessions/{id}/interrupt` | 中断进行中的 Run，204（没有 Run 时什么也不做）；那条流先为每个还在工作的 Subagent 发一帧终态 `data-subagent`（`stopped`），再以 `abort` 帧结束 |
 | `POST /sessions/{id}/form/reply` `{"answer": {...}}` | 回答待答 Form，响应是接着跑的 SSE 流 |
 | `POST /sessions/{id}/form/cancel` `{"message": "..."}`（可省略） | 取消待答 Form，响应同上 |
+| `POST /sessions/{id}/compact` | 压缩：把此前的对话（含附件内容）写成一份摘要，作为一条消息追加在 Session 末尾，204。之后模型读到的是这份摘要和它之后的消息，更早的原文不再给模型；原消息一条不删。再次压缩时，上一份摘要连同其后的消息写成新摘要。有进行中的 Run（`the session is busy`）或待答 Form 时 409；被中断而没续跑的 Run、上次压缩之后没有新消息时也是 409（说明原因）；摘要写不出来时 502（`could not compress the conversation`），Session 保持原样 |
 | `POST /sessions/{id}/resume` | 续跑被打断的 Run，响应同上 |
 | `GET /sessions/{id}/events` | 从头接上正在进行的 Run（断线重连用，`useChat` 的 `resumeStream`）；没有 Run 时是 204 |
-| `GET /sessions/{id}/messages` | `{"messages": [UIMessage, ...], "interrupted": bool}`：每条用户消息，和回答它的那个 Run 的一条 assistant 消息（id 是 `a-<用户消息 id>`）；带文件的用户消息有 `file` 部件，`url` 是下载地址，`providerMetadata.lgagent` 里是 `{id, size}`；被话题限制拦截的回复前有一个 `data-topic-blocked` 部件；没有结果的调用是 `input-available`（待答的 Form 也是）；模型的推理是该步开头的 `reasoning` 部件 |
+| `GET /sessions/{id}/messages` | `{"messages": [UIMessage, ...], "interrupted": bool}`：每条用户消息，和回答它的那个 Run 的一条 assistant 消息（id 是 `a-<用户消息 id>`）；带文件的用户消息有 `file` 部件，`url` 是下载地址，`providerMetadata.lgagent` 里是 `{id, size}`；被话题限制拦截的回复前有一个 `data-topic-blocked` 部件；没有结果的调用是 `input-available`（待答的 Form 也是）；模型的推理是该步开头的 `reasoning` 部件；压缩点是一条 `role: "system"` 的消息，部件是 `data-summary {text}` |
 | `GET /sessions/{id}/attachments/{attachment_id}` | 下载原文件 |
 | `GET /sessions/{id}/attachments/{attachment_id}/preview` | 内联预览；文本最多 100KB，`X-Preview-Truncated` 说明是否被截断 |
 | `GET /sessions/{id}/subagents/{subagent_id}/messages` | 某个 Subagent 的完整过程，同样是 `{"messages": [UIMessage, ...]}`（第一条是给它的任务） |
@@ -213,6 +214,7 @@ cd playground; pnpm install; pnpm dev # 终端 2：网页，http://localhost:517
 - **用户**：左上角的输入框就是请求头 `X-User-Id`（只能含 `A-Za-z0-9_-`），存在浏览器里，默认 `alice`。换成别的用户，会话和 MCP 授权都是各自的。
 - **工具种类**：每个工具调用有徽标——内置、Skill、MCP（带服务名）、Subagent、提问、未知。Subagent 的卡片实时显示它的标题、调用了几个工具、最近调用的是哪个，以及它的过程：说的话、每次工具调用和结果，按发生的顺序排列。
 - **推理**：模型返回了推理（`delta.reasoning_content`，如 DeepSeek 一类的 OpenAI 兼容服务）时，每一步前面有一个"思考过程"块：流式输出时展开，结束后收起，点开可以再看，刷新后仍在。不回传给模型；Subagent 的推理不显示。
+- **压缩**：输入框旁的"压缩"按钮，在 Session 空闲时可点（没有进行中的 Run、没有待答的 Form、没有被中断而未续跑的 Run，且上次压缩之后有新消息）。点了以后，此前的对话被写成一份摘要，压缩点显示"早前的对话已压缩"，点开可看摘要全文，刷新后仍在；对话本身一条不少，只是模型之后只读摘要和新消息。附件的内容也进了摘要，压缩后模型不再有它的原文。没有自动压缩，也不能撤销。
 - **停止与续跑**：生成时按钮变成"停止"；Run 被打断（比如引擎重启）后，页面提示"继续"，直接发新消息则放弃它。运行中刷新页面，会重新接上这个 Run（`GET events`），从这个 Run 的开头回放。
 - **MCP 授权**：侧栏列出能用的 MCP 服务，需要授权的有"授权"按钮，会开一个新窗口走授权页；授权服务器把浏览器重定向回引擎的 `/oauth/callback`（默认 `http://127.0.0.1:8000`，浏览器必须访问得到，不然给 `lgagent serve` 配 `--public-url`），页面轮询状态自动更新。回不来时，在等待的 3 分钟内把浏览器最后的地址贴进输入框也可以完成。
 - **附件**：📎 选文件（图片和文本，最多 5 个、每个 5MB，与引擎默认一致），发出后点标签预览或下载；文件是用请求头取回再显示的，不是直接链接。
