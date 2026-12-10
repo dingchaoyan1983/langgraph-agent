@@ -125,13 +125,25 @@ function assistantTurn(message: UIMessage, view: View): AssistantTurn {
   return { type: "assistant", blocks, needsAuth: [] };
 }
 
+const noView: View = { work: {}, needsAuth: [] };
+/** A message that is not the last is done: what the page shows of it is worked out once, as long as the chat hands back the same message. */
+const settled = new WeakMap<UIMessage, Turn>();
+
+function turnOf(message: UIMessage, view: View): Turn {
+  if (message.role === "system") return { type: "summary", text: message.parts.flatMap((p) => (p.type === "data-summary" ? [(p as unknown as { data: { text: string } }).data.text] : [])).join("") };
+  if (message.role !== "user") return assistantTurn(message, view);
+  const text = message.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("");
+  return { type: "user", text, attachments: message.parts.flatMap((p) => (p.type === "file" ? [fileRef(p)] : [])) };
+}
+
 /** A conversation as the page shows it. What `view` says belongs to the last Run: a Run that was cut short leaves its running calls stopped. */
 export function toTurns(messages: UIMessage[], view: View): Turn[] {
-  const turns = messages.map((message): Turn => {
-    if (message.role === "system") return { type: "summary", text: message.parts.flatMap((p) => (p.type === "data-summary" ? [(p as unknown as { data: { text: string } }).data.text] : [])).join("") };
-    if (message.role !== "user") return assistantTurn(message, view);
-    const text = message.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("");
-    return { type: "user", text, attachments: message.parts.flatMap((p) => (p.type === "file" ? [fileRef(p)] : [])) };
+  const turns = messages.map((message, i): Turn => {
+    // Only the last reply has live work: `begin` in the page clears it whenever a Run starts again.
+    if (i === messages.length - 1) return turnOf(message, view);
+    let turn = settled.get(message);
+    if (!turn) settled.set(message, (turn = turnOf(message, noView)));
+    return turn;
   });
   const last = turns.at(-1);
   if (last?.type === "assistant") {

@@ -1,5 +1,5 @@
 import { useChat } from "@ai-sdk/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { HttpError } from "../core/api.ts";
 import { mimeOf } from "../core/attachments.ts";
 import type { Opened } from "../core/chat.ts";
@@ -7,9 +7,11 @@ import { addWork, canCompact, toTurns, type View, type Work } from "../core/tran
 import type { chatLink } from "../core/transport.ts";
 import type { History, OutgoingAttachment } from "../core/types.ts";
 import { Composer } from "./Composer.tsx";
-import { Transcript } from "./Transcript.tsx";
+import { Transcript, type Actions } from "./Transcript.tsx";
 
 const NEAR_BOTTOM_PX = 60;
+/** How often a streaming reply is repainted: a token per frame would repaint the whole page that often. */
+const STREAM_THROTTLE_MS = 80;
 
 type Props = {
   session: Opened;
@@ -40,6 +42,17 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
   const refused = useRef(false);
   const transcript = useRef<HTMLElement>(null);
   const following = useRef(true);
+  const queued = useRef<{ type: string; data: any }[]>([]);
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** Applies the Subagent frames that have waited, in the order they came. */
+  const flushWork = () => {
+    clearTimeout(flushTimer.current);
+    flushTimer.current = undefined;
+    const parts = queued.current;
+    queued.current = [];
+    if (parts.length) setWork((w) => parts.reduce(addWork, w));
+  };
+  useEffect(() => () => clearTimeout(flushTimer.current), []);
 
   const { messages, status, sendMessage, addToolOutput, setMessages } = useChat({
     id: session.id,
@@ -47,14 +60,20 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
     transport: link.transport,
     // A Run that is going in the Session: its stream comes again from its start, and replaces what the stored half of it showed.
     resume: session.running,
+    experimental_throttle: STREAM_THROTTLE_MS,
     sendAutomaticallyWhen: link.shouldSend,
     onData: (part: any) => {
-      if (part.type.startsWith("data-subagent-")) setWork((w) => addWork(w, part));
-      // A Run that is followed from its start says the Subagent's start again: its work starts over too.
-      else if (part.type === "data-subagent" && part.data.status === "running" && part.data.toolCount === 0) setWork(({ [part.data.subtaskId]: _gone, ...rest }) => rest);
-      else if (part.type === "data-mcp-needs-auth") setNeedsAuth((list) => (list.includes(part.data.server) ? list : [...list, part.data.server]));
+      if (part.type.startsWith("data-subagent-")) {
+        queued.current.push(part);
+        flushTimer.current ??= setTimeout(flushWork, STREAM_THROTTLE_MS);
+        // A Run that is followed from its start says the Subagent's start again: its work starts over too.
+      } else if (part.type === "data-subagent" && part.data.status === "running" && part.data.toolCount === 0) {
+        flushWork();
+        setWork(({ [part.data.subtaskId]: _gone, ...rest }) => rest);
+      } else if (part.type === "data-mcp-needs-auth") setNeedsAuth((list) => (list.includes(part.data.server) ? list : [...list, part.data.server]));
     },
     onFinish: ({ isError, finishReason }) => {
+      flushWork();
       // A Run that ends without a reason was stopped; one that failed has said so already.
       if (!isError) setOutcome(finishReason ? {} : { end: "interrupted" });
       onRunEnded();
@@ -62,6 +81,7 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
       else setResumable(false);
     },
     onError: (err) => {
+      flushWork();
       if (err instanceof HttpError) {
         // The engine would not take it: what was sent is taken back, and an answer that was refused leaves its question open.
         refused.current = sending.current;
@@ -84,10 +104,18 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
   const turns = toTurns(messages, { ...outcome, work, needsAuth });
   useEffect(() => {
     const el = transcript.current;
-    if (el && following.current) el.scrollTop = el.scrollHeight;
+    if (!el || !following.current) return;
+    // Once per frame: reading `scrollHeight` forces a layout, and a commit can come more often than a frame.
+    const frame = requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(frame);
   }, [turns]);
 
   const begin = () => {
+    queued.current = [];
+    clearTimeout(flushTimer.current);
+    flushTimer.current = undefined;
     setNotice(null);
     setOutcome({});
     setResumable(false);
@@ -110,6 +138,26 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
     begin();
     void sendMessage(undefined, { body: { action: "resume" } });
   };
+
+  // The handlers reach for what is current when they are called, so `actions` only changes with the Session and with whether a Run is going.
+  const latest = useRef({ begin, addToolOutput, onAuthorize });
+  latest.current = { begin, addToolOutput, onAuthorize };
+  const actions = useMemo<Actions>(
+    () => ({
+      sessionId: session.id,
+      busy: running,
+      onReply: (callId, answer) => {
+        latest.current.begin();
+        void latest.current.addToolOutput({ tool: "AskForm", toolCallId: callId, output: answer });
+      },
+      onCancel: (callId) => {
+        latest.current.begin();
+        void latest.current.addToolOutput({ tool: "AskForm", toolCallId: callId, state: "output-error", errorText: "" });
+      },
+      onAuthorize: (server) => latest.current.onAuthorize(server),
+    }),
+    [session.id, running],
+  );
 
   const compact = async () => {
     setNotice(null);
@@ -146,23 +194,7 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
           following.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
         }}
       >
-        <Transcript
-          turns={turns}
-          running={running}
-          actions={{
-            sessionId: session.id,
-            busy: running,
-            onReply: (callId, answer) => {
-              begin();
-              void addToolOutput({ tool: "AskForm", toolCallId: callId, output: answer });
-            },
-            onCancel: (callId) => {
-              begin();
-              void addToolOutput({ tool: "AskForm", toolCallId: callId, state: "output-error", errorText: "" });
-            },
-            onAuthorize,
-          }}
-        />
+        <Transcript turns={turns} running={running} actions={actions} />
       </section>
       {notice && (
         <p role="alert" className="banner">

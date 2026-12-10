@@ -9,6 +9,18 @@ const tool = (name: string, state: string, extra: Record<string, unknown> = {}) 
 const lastTurn = (messages: UIMessage[], v: View = view) => toTurns(messages, v).at(-1) as AssistantTurn;
 
 describe("toTurns", () => {
+  it("gives back the same turn for a message that is not the last, so it is not worked out again while the reply grows", () => {
+    const asked = user("go");
+    const answered = reply({ type: "text", text: "a" });
+    const again = user("more");
+    const before = toTurns([asked, answered, again, reply({ type: "text", text: "b" })], view);
+    const after = toTurns([asked, answered, again, reply({ type: "text", text: "b!" })], view);
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toBe(before[1]);
+    expect(after[2]).toBe(before[2]);
+    expect(after[3]).not.toBe(before[3]);
+  });
+
   it("turns a user message into its text and its files", () => {
     const file = { type: "file" as const, mediaType: "image/png", filename: "a.png", url: "data:image/png;base64,eA==" };
     const stored = { type: "file" as const, mediaType: "text/plain", filename: "n.txt", url: "/sessions/s1/attachments/x1", providerMetadata: { lgagent: { id: "x1", size: 12 } } };

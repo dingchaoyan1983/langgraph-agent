@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UIMessage } from "ai";
+import { Profiler, type ProfilerOnRenderCallback } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HttpError, type Api } from "../core/api.ts";
 import type { Opened } from "../core/chat.ts";
@@ -15,6 +16,24 @@ const sse = (...frames: unknown[]) =>
     headers: { "content-type": "text/event-stream", "x-vercel-ai-ui-message-stream": "v1" },
   });
 const refusal = (status: number, error: string) => new Response(JSON.stringify({ error }), { status, headers: { "content-type": "application/json" } });
+/** What a throttled stream may cost in commits: one per throttle interval it lasts, and a few for the rest (send, status, finish). Unthrottled it is one per frame. */
+const allowedCommits = (ms: number) => Math.ceil(ms / 80) + 20;
+/** Frames that arrive `pauseMs` apart, as a model's tokens do, so a page that repaints on every frame shows it. */
+const paced = (frames: unknown[], pauseMs: number) => {
+  const encoder = new TextEncoder();
+  return new Response(
+    new ReadableStream({
+      async start(controller) {
+        for (const f of [...frames, "[DONE]"]) {
+          controller.enqueue(encoder.encode(`data: ${typeof f === "string" ? f : JSON.stringify(f)}\n\n`));
+          await new Promise((resolve) => setTimeout(resolve, pauseMs));
+        }
+        controller.close();
+      },
+    }),
+    { status: 200, headers: { "content-type": "text/event-stream", "x-vercel-ai-ui-message-stream": "v1" } },
+  );
+};
 const start = { type: "start", messageId: "a-u1" };
 const finish = { type: "finish", finishReason: "stop" };
 const text = (body: string) => [{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: body }, { type: "text-end", id: "t" }];
@@ -27,7 +46,7 @@ const asking = [
 
 type Seen = { method: string; url: string; body: any };
 
-function mount(respond: (seen: Seen) => Response, over: { history?: Opened["history"]; running?: boolean; interrupted?: boolean; onCompact?: () => Promise<Opened["history"]> } = {}) {
+function mount(respond: (seen: Seen) => Response, over: { history?: Opened["history"]; running?: boolean; interrupted?: boolean; onCompact?: () => Promise<Opened["history"]>; onRender?: ProfilerOnRenderCallback } = {}) {
   const seen: Seen[] = [];
   const api = {
     currentUser: () => "alice",
@@ -46,7 +65,11 @@ function mount(respond: (seen: Seen) => Response, over: { history?: Opened["hist
     onCompact: vi.fn(over.onCompact ?? (async () => ({ messages: [], interrupted: false }))),
   };
   const session: Opened = { id: "s1", key: 1, history: over.history ?? { messages: [], interrupted: false }, running: over.running ?? false };
-  render(<Conversation session={session} title="t" link={chatLink(api)} {...props} />);
+  render(
+    <Profiler id="conversation" onRender={over.onRender ?? (() => {})}>
+      <Conversation session={session} title="t" link={chatLink(api)} {...props} />
+    </Profiler>,
+  );
   return { seen, ...props };
 }
 
@@ -67,6 +90,17 @@ describe("Conversation", () => {
     await waitFor(() => expect(page.onRunEnded).toHaveBeenCalledOnce());
     expect(page.onRunning).toHaveBeenCalledWith(true);
     expect(page.onRunning).toHaveBeenLastCalledWith(false);
+  });
+
+  it("repaints a streaming reply every few tens of milliseconds, not once per word", async () => {
+    const commits = vi.fn();
+    const words = Array.from({ length: 100 }, (_, i) => ({ type: "text-delta", id: "t", delta: `w${i} ` }));
+    const page = mount(() => paced([start, { type: "text-start", id: "t" }, ...words, { type: "text-end", id: "t" }, finish], 5), { onRender: commits });
+    say("hi");
+    const began = performance.now();
+    expect(await screen.findByText(/w99/, {}, { timeout: 4000 })).toBeTruthy();
+    await waitFor(() => expect(page.onRunEnded).toHaveBeenCalledOnce(), { timeout: 4000 });
+    expect(commits.mock.calls.length).toBeLessThan(allowedCommits(performance.now() - began));
   });
 
   it("sends the files along as data URLs", async () => {
@@ -187,6 +221,31 @@ describe("Conversation", () => {
     expect(page.onStop).toHaveBeenCalledOnce();
   });
 
+  it("draws a collapsed call's arguments and result only when it is opened, and cuts what is long", async () => {
+    const big = "x".repeat(5000);
+    mount(() =>
+      sse(
+        start,
+        { type: "tool-input-start", toolCallId: "w1", toolName: "write_file" },
+        { type: "tool-input-available", toolCallId: "w1", toolName: "write_file", input: { content: big }, providerMetadata: { lgagent: { kind: "builtin" } } },
+        { type: "tool-output-available", toolCallId: "w1", output: big },
+        finish,
+      ),
+    );
+    say("go");
+    const card = (await screen.findByText("write_file")).closest("details")!;
+    await waitFor(() => expect(card.textContent).toContain("完成"));
+    expect(card.querySelector("pre")).toBeNull();
+    card.open = true;
+    fireEvent(card, new Event("toggle"));
+    await waitFor(() => expect(card.querySelectorAll("pre")).toHaveLength(2));
+    const more = screen.getAllByRole("button", { name: /显示全部/ });
+    expect(more).toHaveLength(2);
+    expect(card.querySelector("pre")!.textContent!.length).toBeLessThan(2100);
+    fireEvent.click(more[0]);
+    expect(card.querySelector("pre")!.textContent!.length).toBeGreaterThan(5000);
+  });
+
   it("shows a Subagent's progress, what it said and each call it made, as they come", async () => {
     mount(() =>
       sse(
@@ -206,13 +265,28 @@ describe("Conversation", () => {
     say("go");
     expect(await screen.findByText("looking")).toBeTruthy();
     expect(screen.getByText("found it")).toBeTruthy();
-    expect(screen.getByText("grep")).toBeTruthy();
-    expect(screen.getByText("3 hits")).toBeTruthy();
+    const call = screen.getByText("grep").closest("details")!;
+    call.open = true;
+    fireEvent(call, new Event("toggle"));
+    expect(await screen.findByText("3 hits")).toBeTruthy();
     expect(screen.getByText("已调用 1 个工具，最近：grep")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "查看 Subagent 的过程" })).toBeNull();
   });
 
-  it("shows the reasoning of a reply, collapsed once it is over", async () => {
+  it("takes a Subagent's words in batches, and shows all of them once the Run is over", async () => {
+    const commits = vi.fn();
+    const ask = { type: "tool-input-available", toolCallId: "c1", toolName: "Task", input: { description: "dig", prompt: "p" }, providerMetadata: { lgagent: { kind: "subagent" } } };
+    const snapshot = (status: string) => ({ type: "data-subagent", id: "c1", data: { subtaskId: "c1", title: "dig", status, toolCount: 0 } });
+    const words = Array.from({ length: 100 }, (_, i) => ({ type: "data-subagent-delta", transient: true, data: { subtaskId: "c1", text: `d${i} ` } }));
+    const page = mount(() => paced([start, ask, snapshot("running"), ...words, snapshot("completed"), finish], 3), { onRender: commits });
+    say("go");
+    const began = performance.now();
+    expect(await screen.findByText(/d99/, {}, { timeout: 4000 })).toBeTruthy();
+    await waitFor(() => expect(page.onRunEnded).toHaveBeenCalledOnce(), { timeout: 4000 });
+    expect(commits.mock.calls.length).toBeLessThan(allowedCommits(performance.now() - began));
+  });
+
+  it("shows the reasoning of a reply while it comes, and only a header once it is over, until it is opened", async () => {
     mount(() =>
       sse(
         start,
@@ -225,9 +299,13 @@ describe("Conversation", () => {
     );
     say("hi");
     const summary = await screen.findByText("思考过程");
-    expect(screen.getByText("let me think")).toBeTruthy();
+    const details = summary.closest("details")!;
     expect(screen.getByText("the answer")).toBeTruthy();
-    expect(summary.closest("details")!.hasAttribute("open")).toBe(false);
+    expect(details.hasAttribute("open")).toBe(false);
+    expect(screen.queryByText("let me think")).toBeNull();
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(await screen.findByText("let me think")).toBeTruthy();
   });
 
   it("compresses on request and shows the summary where the conversation was cut", async () => {

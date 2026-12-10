@@ -1,4 +1,5 @@
 import { BrainCircuit, ChevronRight } from "lucide-react";
+import { memo, useMemo, useState } from "react";
 import { Streamdown } from "streamdown";
 import "streamdown/styles.css";
 import { errorText, type AssistantTurn, type Block, type Task, type ToolCall, type Turn } from "../core/transcript.ts";
@@ -6,11 +7,31 @@ import { AttachmentChips } from "./Attachments.tsx";
 import { FormCard } from "./FormCard.tsx";
 import { KindBadge } from "./KindBadge.tsx";
 
-const clip = (text: string, limit = 2000) => (text.length > limit ? `${text.slice(0, limit)}…（共 ${text.length} 个字符）` : text);
+const CLIP = 2000;
 const short = (value: unknown) => {
   const text = JSON.stringify(value) ?? "";
   return text.length > 80 ? `${text.slice(0, 80)}…` : text;
 };
+
+/** Long text is drawn from its start only, until the user asks for the rest: a megabyte of it would stall the page. */
+function Clipped({ text, as: Tag = "pre", className }: { text: string; as?: "pre" | "div"; className?: string }) {
+  const [all, setAll] = useState(false);
+  if (all || text.length <= CLIP) return <Tag className={className}>{text}</Tag>;
+  return (
+    <>
+      <Tag className={className}>{text.slice(0, CLIP)}…</Tag>
+      <button type="button" onClick={() => setAll(true)}>
+        显示全部（共 {text.length} 个字符）
+      </button>
+    </>
+  );
+}
+
+/** Whether a `<details>` is open: what the user chose, or else what it is by default. Choosing the default again hands the say back. */
+function useOpen(initial: boolean) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  return [chosen ?? initial, (el: HTMLDetailsElement) => setChosen(el.open === initial ? null : el.open)] as const;
+}
 
 const STATUS = { running: "运行中", waiting: "等待回答", answered: "已回答", cancelled: "已取消", done: "完成", error: "失败", stopped: "已停止" } as const;
 
@@ -34,7 +55,7 @@ function Status({ status }: { status: keyof typeof STATUS }) {
   );
 }
 
-type Actions = {
+export type Actions = {
   sessionId: string;
   busy: boolean;
   onReply: (callId: string, answer: Record<string, unknown>) => void;
@@ -61,13 +82,16 @@ function SubagentView({ task }: { task: Task }) {
 
 function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }) {
   const asking = call.form?.state === "pending";
+  const [open, toggled] = useOpen(asking || (call.kind === "subagent" && (call.status === "running" || call.task !== undefined)));
+  const summary = useMemo(() => short(call.args), [call.args]);
+  const showArgs = call.kind !== "subagent" && !call.form;
+  const argsText = useMemo(() => (open && showArgs ? JSON.stringify(call.args, null, 2) : ""), [open, showArgs, call.args]);
   return (
-    <details className={`call ${call.kind}`} open={asking || (call.kind === "subagent" && (call.status === "running" || call.task !== undefined))}>
+    <details className={`call ${call.kind}`} open={open} onToggle={(e) => toggled(e.currentTarget)}>
       <summary>
         <ChevronRight className="trace-chevron" size={14} aria-hidden />
-        <KindBadge kind={call.kind} server={call.server} /> <code>{call.name}</code> <small className="call-args muted">{short(call.args)}</small> <Status status={label(call)} />
+        <KindBadge kind={call.kind} server={call.server} /> <code>{call.name}</code> <small className="call-args muted">{summary}</small> <Status status={label(call)} />
       </summary>
-      {call.task && <SubagentView task={call.task} />}
       {call.form && actions && (
         <FormCard
           callId={call.id}
@@ -78,22 +102,34 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
           onCancel={() => actions.onCancel(call.id)}
         />
       )}
-      {call.kind !== "subagent" && !call.form && <pre>{JSON.stringify(call.args, null, 2)}</pre>}
-      {call.result !== undefined && <pre className="result">{clip(call.result)}</pre>}
+      {open && (
+        <>
+          {call.task && <SubagentView task={call.task} />}
+          {showArgs && <Clipped text={argsText} />}
+          {call.result !== undefined && <Clipped text={call.result} className="result" />}
+        </>
+      )}
+    </details>
+  );
+}
+
+function ReasoningView({ block }: { block: Extract<Block, { type: "reasoning" }> }) {
+  const [open, toggled] = useOpen(block.streaming);
+  return (
+    <details className="reasoning" open={open} onToggle={(e) => toggled(e.currentTarget)}>
+      <summary>
+        <ChevronRight className="trace-chevron" size={14} aria-hidden />
+        <BrainCircuit size={15} aria-hidden />
+        {block.streaming ? "思考中…" : "思考过程"}
+      </summary>
+      {open && (block.streaming ? <div className="text muted">{block.text}</div> : <Clipped as="div" className="text muted" text={block.text} />)}
     </details>
   );
 }
 
 function BlockView({ block, actions, live = false }: { block: Block; actions: Actions | null; live?: boolean }) {
   if (block.type === "tool") return <ToolCard call={block.call} actions={actions} />;
-  if (block.type === "reasoning") {
-    return (
-      <details className="reasoning" open={block.streaming}>
-        <summary><ChevronRight className="trace-chevron" size={14} aria-hidden /><BrainCircuit size={15} aria-hidden />{block.streaming ? "思考中…" : "思考过程"}</summary>
-        <div className="text muted">{block.text}</div>
-      </details>
-    );
-  }
+  if (block.type === "reasoning") return <ReasoningView block={block} />;
   if (block.blocked) return <div className="text"><span className="badge blocked-badge">已拦截</span>{" "}{block.text}</div>;
   return <Streamdown className="message-markdown" mode={live ? "streaming" : "static"} isAnimating={live} controls={false}>{block.text}</Streamdown>;
 }
@@ -120,24 +156,32 @@ function AssistantView({ turn, live, actions }: { turn: AssistantTurn; live: boo
   );
 }
 
+const TurnView = memo(function TurnView({ turn, live, actions }: { turn: Turn; live: boolean; actions: Actions }) {
+  if (turn.type === "user") {
+    return (
+      <div className="turn user">
+        {turn.text && <div className="text">{turn.text}</div>}
+        {turn.attachments.length > 0 && <AttachmentChips sessionId={actions.sessionId} files={turn.attachments} />}
+      </div>
+    );
+  }
+  if (turn.type === "summary") {
+    return (
+      <details className="compacted">
+        <summary>早前的对话已压缩</summary>
+        <div className="text muted">{turn.text}</div>
+      </details>
+    );
+  }
+  return <AssistantView turn={turn} live={live} actions={actions} />;
+});
+
 export function Transcript({ turns, running, actions }: { turns: Turn[]; running: boolean; actions: Actions }) {
   return (
     <>
-      {turns.map((turn, i) =>
-        turn.type === "user" ? (
-          <div key={i} className="turn user">
-            {turn.text && <div className="text">{turn.text}</div>}
-            {turn.attachments.length > 0 && <AttachmentChips sessionId={actions.sessionId} files={turn.attachments} />}
-          </div>
-        ) : turn.type === "summary" ? (
-          <details key={i} className="compacted">
-            <summary>早前的对话已压缩</summary>
-            <div className="text muted">{turn.text}</div>
-          </details>
-        ) : (
-          <AssistantView key={i} turn={turn} live={running && i === turns.length - 1} actions={actions} />
-        ),
-      )}
+      {turns.map((turn, i) => (
+        <TurnView key={i} turn={turn} live={running && i === turns.length - 1} actions={actions} />
+      ))}
       {running && turns[turns.length - 1]?.type === "user" && (
         <div className="turn assistant">
           <i className="spinner" aria-label="正在生成" />
