@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE · 聊天窗口外的面板更新</title>
+<style>
+  :root { --accent:#2f5fd0; --line:#d9dde5; --bg:#f6f7f9; --mut:#6b7280; --bad:#b42318; --ok:#1a7f4b; }
+  * { box-sizing:border-box; }
+  body { font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif; margin:0; background:var(--bg); color:#1f2430; }
+  main { max-width:1240px; margin:0 auto; padding:24px 20px 80px; }
+  h1 { font-size:20px; margin:0 0 6px; }
+  h2 { font-size:15px; margin:0 0 8px; }
+  .intro { background:#fff; border:1px solid var(--line); border-left:4px solid var(--accent); padding:12px 16px; margin:12px 0 16px; }
+  .intro p { margin:4px 0; }
+  .tag { display:inline-block; font-size:12px; padding:0 8px; border:1px solid var(--line); border-radius:10px; background:#fff; margin-right:6px; }
+  .note { background:#fff; border:1px solid var(--accent); padding:10px 14px; margin-bottom:16px; min-height:44px; }
+  .note div { margin:2px 0; }
+  .cols { display:grid; grid-template-columns:1fr 1fr 1.3fr; gap:14px; align-items:start; }
+  .col { background:#fff; border:1px solid var(--line); padding:12px 14px; min-height:260px; }
+  .col h2 small { color:var(--mut); font-weight:400; }
+  .mut { color:var(--mut); }
+  .box { background:var(--bg); border:1px solid var(--line); padding:8px 10px; margin:8px 0; font-size:13px; }
+  pre { margin:4px 0 0; white-space:pre-wrap; word-break:break-all; font:12px/1.4 ui-monospace,Consolas,monospace; }
+  button { font:inherit; padding:5px 11px; border:1px solid var(--line); background:#fff; cursor:pointer; border-radius:4px; margin:0 6px 6px 0; }
+  button:hover:not(:disabled) { border-color:var(--accent); }
+  button:disabled { color:#aaa; cursor:default; }
+  button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button.next { border-color:var(--accent); box-shadow:0 0 0 2px #cfdcf8; }
+  .group { margin:10px 0; }
+  .group > b { display:block; margin-bottom:4px; }
+  section.ctl { margin-top:20px; background:#fff; border:1px solid var(--line); padding:12px 16px; }
+  .tabs { display:flex; flex-wrap:wrap; margin-bottom:8px; }
+  .tabs button.on { background:var(--accent); color:#fff; }
+  .panel { border:1px solid var(--line); padding:8px 10px; margin:8px 0; background:#fff; }
+  .panel.flash { outline:2px solid var(--accent); }
+  .panel .hd { font-size:12px; color:var(--mut); margin-bottom:6px; }
+  .bar { height:12px; background:#e6e9ef; border-radius:6px; overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--accent); }
+  .fallback { border-color:var(--bad); }
+  .fallback .why { color:var(--bad); }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  td,th { border:1px solid var(--line); padding:3px 6px; text-align:left; }
+  .lanes { display:flex; gap:8px; }
+  .lane { flex:1; background:var(--bg); border:1px solid var(--line); padding:6px; }
+  .lane div.c { background:#fff; border:1px solid var(--line); margin:4px 0; padding:3px 6px; }
+  .err { color:var(--bad); } .okc { color:var(--ok); }
+  .step { display:block; text-align:left; width:100%; }
+  .step.done { color:var(--mut); background:var(--bg); }
+</style>
+</head>
+<body>
+<main>
+<h1>聊天窗口外的面板:模型怎么更新它,会不会出怪事 <span class="tag">PROTOTYPE · 可随时丢弃</span></h1>
+<div class="intro">
+  <p><b>这个演示要回答的问题:</b>让模型通过一个工具 <code>update_panel</code> 来更新聊天窗口外的面板,面板内容的结构由模型临时指定(用 <code>kind</code> + 版本 + 内容)。
+  服务端先校验并存下最新状态,再推给浏览器;浏览器靠序号对账。这套规则在<b>模型填错、断网、乱序、刷新页面、新后端配旧浏览器</b>时,面板会不会显示错、丢失或白屏?</p>
+  <p class="mut">内存里的模拟,没有真实模型和网络。左边是模型看到的,中间是服务端,右边是浏览器里聊天窗口外的面板区。下面有自由操作按钮和分场景的引导步骤。</p>
+</div>
+
+<div class="note" id="note"></div>
+<div class="cols" id="cols"></div>
+
+<section class="ctl" id="free"></section>
+<section class="ctl" id="walk"></section>
+</main>
+
+<script id="logic">
+// ===== 可搬进真实代码的纯逻辑:不碰 DOM =====
+const Panel = (() => {
+  // 服务端认的面板类型和版本;浏览器(可能是旧版本)只认其中一部分
+  const SERVER_KINDS = { progress:[1], checklist:[1], table:[1], kanban:[1,2], chart:[1] };
+  const CLIENT_KINDS = { progress:[1], checklist:[1], table:[1], kanban:[1] };
+  const HINTS = {
+    'progress@1': '{ label: 文字, percent: 0~100 }',
+    'checklist@1': '{ items: [{ text: 文字, done: 是否完成 }] }',
+    'table@1': '{ columns: [列名], rows: [[每格内容]] }',
+    'kanban@1': '{ columns: [{ title: 文字, cards: [文字] }] }',
+    'kanban@2': '{ lanes: [{ name: 文字, cards: [{ title: 文字, owner: 文字 }] }] }',
+    'chart@1': '{ series: [数字] }',
+  };
+  const MAX_CHARS = 2000;
+
+  const isObj = x => x && typeof x === 'object' && !Array.isArray(x);
+  const isStr = x => typeof x === 'string';
+  const arr = (x, f, what) => !Array.isArray(x) ? `${what} 必须是列表` : (x.every(f) ? null : `${what} 里有格式不对的项`);
+  const CHECKS = {
+    'progress@1': p => !isStr(p.label) ? 'label 必须是文字'
+      : !(typeof p.percent === 'number' && p.percent >= 0 && p.percent <= 100) ? 'percent 必须是 0 到 100 的数字' : null,
+    'checklist@1': p => arr(p.items, i => isObj(i) && isStr(i.text) && typeof i.done === 'boolean', 'items'),
+    'table@1': p => arr(p.columns, isStr, 'columns') || arr(p.rows, r => Array.isArray(r) && r.length === p.columns.length, 'rows(每行格数要等于列数)'),
+    'kanban@1': p => arr(p.columns, c => isObj(c) && isStr(c.title) && Array.isArray(c.cards) && c.cards.every(isStr), 'columns'),
+    'kanban@2': p => arr(p.lanes, l => isObj(l) && isStr(l.name) && Array.isArray(l.cards) && l.cards.every(c => isObj(c) && isStr(c.title)), 'lanes'),
+    'chart@1': p => arr(p.series, x => typeof x === 'number', 'series'),
+  };
+  function check(kind, v, payload) {
+    if (!isObj(payload)) return 'payload 必须是一个对象';
+    try { return CHECKS[`${kind}@${v}`](payload); } catch { return '结构不对'; }
+  }
+
+  function initial(persist = true) {
+    return {
+      persist, link: 'up', runActive: true,
+      server: { rev: 0, panels: {}, runBuffer: [] },
+      inflight: [],
+      browser: { panels: {}, lastRev: 0 },
+      model: { calls: [] },
+      changed: [], notes: ['初始状态:没有任何面板。'],
+    };
+  }
+
+  // 服务端校验,返回错误文字或 null(模型会原样收到这段文字,有机会改正重试)
+  function validate(a) {
+    if (!isStr(a.id) || !a.id || a.id.length > 40) return 'id 必须是 1~40 个字的文字';
+    if (!SERVER_KINDS[a.kind]) return `未知面板类型“${a.kind}”,可选:${Object.keys(SERVER_KINDS).join('、')}`;
+    if (!SERVER_KINDS[a.kind].includes(a.v)) return `${a.kind} 不支持版本 ${a.v},可选:${SERVER_KINDS[a.kind].join('、')}`;
+    if (JSON.stringify(a.payload ?? null).length > MAX_CHARS) return `payload 超过 ${MAX_CHARS} 个字符,请精简`;
+    const bad = check(a.kind, a.v, a.payload);
+    return bad ? `payload 格式不对:${bad}` : null;
+  }
+
+  const snapshot = s => s.persist ? s.server.panels
+    : (s.runActive ? Object.fromEntries(s.server.runBuffer.map(e => [e.id, e])) : {});
+
+  function resync(s, why) {
+    s.browser.panels = structuredClone(snapshot(s));
+    s.browser.lastRev = s.persist ? s.server.rev : Math.max(0, ...Object.values(s.browser.panels).map(e => e.rev));
+    s.changed.push(...Object.keys(s.browser.panels));
+    s.notes.push(`${why}:浏览器拉了一次快照,现在有 ${Object.keys(s.browser.panels).length} 个面板,同步到第 ${s.browser.lastRev} 次更新。`);
+  }
+
+  function receive(s, e) {
+    const b = s.browser;
+    if (!s.persist) {
+      b.panels[e.id] = e; b.lastRev = e.rev; s.changed.push(e.id);
+      s.notes.push(`浏览器收到“${e.id}”(第 ${e.rev} 次更新),到什么显示什么——没有快照方案就没有序号比对。`);
+    } else if (e.rev <= b.lastRev) {
+      s.notes.push(`浏览器收到第 ${e.rev} 次更新,但自己已经是第 ${b.lastRev} 次的状态,这条是旧消息,忽略。`);
+    } else if (e.rev > b.lastRev + 1) {
+      s.notes.push(`浏览器收到第 ${e.rev} 次更新,但自己停在第 ${b.lastRev} 次,中间漏了消息。`);
+      resync(s, '发现序号跳号');
+    } else {
+      b.panels[e.id] = e; b.lastRev = e.rev; s.changed.push(e.id);
+      s.notes.push(`浏览器收到“${e.id}”(第 ${e.rev} 次更新),序号连续,直接显示。`);
+    }
+  }
+
+  function step(s0, a) {
+    if (a.t === 'reset') return initial(a.persist ?? s0.persist);
+    const s = structuredClone(s0); s.changed = []; s.notes = [];
+    switch (a.t) {
+      case 'modelCall': {
+        if (!s.runActive) { s.runActive = true; s.server.runBuffer = []; s.notes.push('开始了新一次运行。'); }
+        const call = JSON.stringify(a.args);
+        const err = validate(a.args);
+        if (err) {
+          s.model.calls.push({ call, result: `错误:${err}`, bad: true });
+          s.notes.push(`服务端拒绝了这次调用:${err}。面板没有变化;模型收到这段错误,可以改正后重试。`);
+          break;
+        }
+        const e = { ...a.args, rev: ++s.server.rev };
+        s.server.runBuffer.push(e);
+        if (s.persist) s.server.panels[e.id] = e;
+        s.model.calls.push({ call, result: `ok(第 ${e.rev} 次更新)` });
+        s.notes.push(`服务端接受了“${e.id}”,${s.persist ? '已存下最新状态,' : '没有另存快照,'}序号 ${e.rev}。`);
+        if (s.link === 'up') receive(s, e);
+        else if (s.link === 'delayed') { s.inflight.push(e); s.notes.push('网络延迟中:这条消息还在路上,需要手动“投递”。'); }
+        else s.notes.push(`网络断开:这条消息没送到浏览器${s.persist ? '(但服务端已存,之后能补上)' : '(也没存,等于丢了)'}。`);
+        break;
+      }
+      case 'setLink': {
+        const prev = s.link; s.link = a.link;
+        s.notes.push(`网络改为:${{ up:'正常', delayed:'延迟', down:'断开' }[a.link]}。`);
+        if (a.link === 'up') {
+          for (const e of s.inflight.splice(0)) receive(s, e);
+          if (prev === 'down') resync(s, '网络恢复');
+        }
+        break;
+      }
+      case 'deliver': {
+        if (!s.inflight.length) { s.notes.push('没有在途消息。'); break; }
+        receive(s, a.which === 'oldest' ? s.inflight.shift() : s.inflight.pop());
+        break;
+      }
+      case 'refresh':
+        s.browser = { panels: {}, lastRev: 0 };
+        s.inflight = [];
+        s.notes.push('页面刷新:浏览器里的状态清空了。');
+        resync(s, '重新打开页面');
+        break;
+      case 'endRun':
+        s.runActive = false; s.server.runBuffer = [];
+        s.notes.push('本次运行结束;运行期间的消息回放缓存已清掉。');
+        break;
+    }
+    return s;
+  }
+
+  // 浏览器能不能渲染这个面板;不能就退回显示原文,不白屏
+  function view(e) {
+    const vs = CLIENT_KINDS[e.kind];
+    if (!vs) return { ok: false, why: `这个浏览器不认识面板类型“${e.kind}”` };
+    if (!vs.includes(e.v)) return { ok: false, why: `这个浏览器只懂 ${e.kind} 的版本 ${vs.join('/')},收到的是 v${e.v}` };
+    const bad = check(e.kind, e.v, e.payload);
+    return bad ? { ok: false, why: `内容格式不对:${bad}` } : { ok: true };
+  }
+
+  return { initial, step, view, snapshot, SERVER_KINDS, HINTS, MAX_CHARS };
+})();
+</script>
+
+<script id="page">
+// ===== 页面外壳:一次性的 =====
+const h = (tag, props, ...kids) => {
+  const el = document.createElement(tag);
+  for (const k in props || {}) {
+    if (k === 'class') el.className = props[k];
+    else if (k.startsWith('on')) el[k] = props[k];
+    else el.setAttribute(k, props[k]);
+  }
+  kids.flat().forEach(c => { if (c != null && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c))); });
+  return el;
+};
+
+const P = {
+  progress30:  { id:'import', kind:'progress', v:1, payload:{ label:'导入数据', percent:30 } },
+  progress70:  { id:'import', kind:'progress', v:1, payload:{ label:'导入数据', percent:70 } },
+  progress100: { id:'import', kind:'progress', v:1, payload:{ label:'导入数据', percent:100 } },
+  checklist:   { id:'todo', kind:'checklist', v:1, payload:{ items:[{ text:'读文件', done:true }, { text:'清洗', done:false }] } },
+  table:       { id:'result', kind:'table', v:1, payload:{ columns:['城市','数量'], rows:[['北京','12'],['上海','8']] } },
+  kanban1:     { id:'board', kind:'kanban', v:1, payload:{ columns:[{ title:'待办', cards:['写文档'] }, { title:'进行中', cards:['接口联调'] }] } },
+  kanban2:     { id:'board', kind:'kanban', v:2, payload:{ lanes:[{ name:'待办', cards:[{ title:'写文档', owner:'小王' }] }, { name:'进行中', cards:[{ title:'接口联调', owner:'小李' }] }] } },
+  chart:       { id:'trend', kind:'chart', v:1, payload:{ series:[3,5,2,8] } },
+  unknownKind: { id:'m', kind:'map', v:1, payload:{ lat:1, lng:2 } },
+  badPayload:  { id:'import', kind:'progress', v:1, payload:{ label:'导入数据', percent:150 } },
+  huge:        { id:'result', kind:'table', v:1, payload:{ columns:['行'], rows:Array.from({ length:200 }, (_, i) => ['第' + i + '行' + 'x'.repeat(10)]) } },
+};
+const LABELS = {
+  progress30:'进度 30%', progress70:'进度 70%', progress100:'进度 100%', checklist:'待办清单', table:'表格',
+  kanban1:'看板(v1)', kanban2:'看板(v2,新格式)', chart:'图表(浏览器不认识)', unknownKind:'未知类型 map(模型瞎编)',
+  badPayload:'进度 150%(数值越界)', huge:'超大表格(太长)',
+};
+const call = n => ({ t:'modelCall', args:P[n] });
+const mc = n => ({ label:'模型更新:' + LABELS[n], a:call(n) });
+const link = (l, lb) => ({ label:'网络:' + lb, a:{ t:'setLink', link:l } });
+const deliver = (w, lb) => ({ label:lb, a:{ t:'deliver', which:w } });
+const refresh = { label:'刷新页面', a:{ t:'refresh' } };
+const endRun = { label:'结束本次运行', a:{ t:'endRun' } };
+
+const SCENARIOS = [
+  { name:'1 正常路径', persist:true, setup:[],
+    desc:'模型一步步更新面板。看:同一个 id 再次更新是“整体替换”;不同 id 是各自独立的面板。',
+    steps:[mc('progress30'), mc('progress70'), mc('checklist'), mc('progress100')] },
+  { name:'2 模型填错了', persist:true, setup:[],
+    desc:'模型瞎编类型、数值越界、内容太长。看:面板不会变,模型会收到错误文字,可以改正后重试。',
+    steps:[mc('unknownKind'), mc('badPayload'), mc('huge'), mc('progress30')] },
+  { name:'3 断网漏消息', persist:true, setup:[],
+    desc:'浏览器断网期间,模型更新了两次。看:恢复后浏览器自己补上最新状态(因为服务端存了快照)。',
+    steps:[mc('progress30'), link('down', '断开'), mc('progress70'), mc('progress100'), link('up', '恢复')] },
+  { name:'4 乱序到达(有快照)', persist:true, setup:[{ t:'setLink', link:'delayed' }],
+    desc:'三条更新在路上,先到的是最新那条。看:浏览器发现序号跳号,拉快照追平;之后到的旧消息被忽略。',
+    steps:[mc('progress30'), mc('progress70'), mc('progress100'), deliver('newest', '投递最新的一条'), deliver('oldest', '投递最旧的一条'), deliver('oldest', '再投递一条旧的')] },
+  { name:'5 乱序到达(无快照)', persist:false, setup:[{ t:'setLink', link:'delayed' }],
+    desc:'同样的乱序,但是“只推送、不存快照”的最简方案。看:最新的先到、旧的后到,面板被旧状态覆盖,退回 30%。',
+    steps:[mc('progress30'), mc('progress70'), mc('progress100'), deliver('newest', '投递最新的一条'), deliver('oldest', '投递最旧的一条')] },
+  { name:'6 刷新页面(有快照)', persist:true, setup:[],
+    desc:'运行结束后刷新页面。看:面板还在,因为服务端存了最新状态。',
+    steps:[mc('progress70'), mc('kanban1'), endRun, refresh] },
+  { name:'7 刷新页面(无快照)', persist:false, setup:[],
+    desc:'只推送、不存快照。看:运行中刷新还能靠消息回放找回,运行结束后刷新就全没了。',
+    steps:[mc('progress70'), mc('kanban1'), refresh, endRun, refresh] },
+  { name:'8 新后端旧浏览器', persist:true, setup:[],
+    desc:'服务端支持新版本和新类型,浏览器是没刷新的旧页面。看:不认识的面板不白屏,退回显示原文并说明原因。',
+    steps:[mc('kanban1'), mc('kanban2'), mc('chart')] },
+];
+
+let S = Panel.initial(true);
+let sc = null, idx = 0;
+
+function dispatch(a) { S = Panel.step(S, a); render(); }
+function startScenario(i) {
+  sc = i; idx = 0;
+  S = Panel.initial(SCENARIOS[i].persist);
+  for (const a of SCENARIOS[i].setup) S = Panel.step(S, a);
+  S.notes = ['已重置到该场景的初始状态,请从第一步开始按。'];
+  render();
+}
+
+function renderPanel(e, flash) {
+  const v = Panel.view(e);
+  const hd = h('div', { class:'hd' }, `${e.id} · ${e.kind} v${e.v} · 第 ${e.rev} 次更新`);
+  if (!v.ok) {
+    return h('div', { class:'panel fallback' + (flash ? ' flash' : '') }, hd,
+      h('div', { class:'why' }, v.why + ',已退回显示原文:'), h('pre', null, JSON.stringify(e.payload, null, 1)));
+  }
+  const p = e.payload; let body;
+  if (e.kind === 'progress') body = [h('div', null, `${p.label} ${p.percent}%`), h('div', { class:'bar' }, h('i', { style:`width:${p.percent}%` }))];
+  else if (e.kind === 'checklist') body = p.items.map(i => h('div', null, (i.done ? '☑ ' : '☐ ') + i.text));
+  else if (e.kind === 'table') body = h('table', null, h('tr', null, p.columns.map(c => h('th', null, c))), p.rows.map(r => h('tr', null, r.map(c => h('td', null, c)))));
+  else if (e.kind === 'kanban') body = h('div', { class:'lanes' }, p.columns.map(c => h('div', { class:'lane' }, h('b', null, c.title), c.cards.map(k => h('div', { class:'c' }, k)))));
+  return h('div', { class:'panel' + (flash ? ' flash' : '') }, hd, body);
+}
+
+function render() {
+  document.getElementById('note').replaceChildren(...S.notes.map(n => h('div', null, n)));
+
+  const tool = Object.entries(Panel.SERVER_KINDS).flatMap(([k, vs]) => vs.map(v => h('div', null, `${k} v${v}:${Panel.HINTS[k + '@' + v]}`)));
+  const chars = S.model.calls.reduce((n, c) => n + c.call.length, 0);
+  const model = h('div', { class:'col' }, h('h2', null, '模型看到的 ', h('small', null, '(只有工具说明和工具返回)')),
+    h('div', { class:'box' }, h('b', null, 'update_panel(id, kind, v, payload)'),
+      h('div', { class:'mut' }, '更新聊天窗口外的面板。同一个 id 再调用会整体替换。可选类型和内容格式:'), tool),
+    h('div', null, `模型已输出的面板参数:${chars} 字符`),
+    S.model.calls.length ? S.model.calls.map(c => h('div', { class:'box' }, h('pre', null, c.call), h('div', { class:c.bad ? 'err' : 'okc' }, '→ ' + c.result))) : h('div', { class:'mut' }, '还没有调用。'));
+
+  const snap = S.persist ? Object.values(S.server.panels) : null;
+  const server = h('div', { class:'col' }, h('h2', null, '服务端'),
+    h('div', null, `更新序号:${S.server.rev}`),
+    h('div', { class:'box' }, h('b', null, '已存的最新状态(快照)'),
+      snap ? (snap.length ? snap.map(e => h('div', null, `${e.id} · ${e.kind} v${e.v} · 第 ${e.rev} 次`)) : h('div', { class:'mut' }, '空'))
+           : h('div', { class:'mut' }, '不存(只推送方案)')),
+    h('div', { class:'box' }, h('b', null, '本次运行的消息回放缓存'),
+      S.runActive ? (S.server.runBuffer.length ? S.server.runBuffer.map(e => h('div', null, `第 ${e.rev} 次 · ${e.id}`)) : h('div', { class:'mut' }, '空')) : h('div', { class:'mut' }, '没有在运行,缓存已清')),
+    h('div', { class:'box' }, h('b', null, '在路上的消息'),
+      S.inflight.length ? S.inflight.map(e => h('div', null, `第 ${e.rev} 次 · ${e.id}`)) : h('div', { class:'mut' }, '无')));
+
+  const ids = Object.keys(S.browser.panels);
+  const browser = h('div', { class:'col' }, h('h2', null, '浏览器里的面板区 ', h('small', null, `(已同步到第 ${S.browser.lastRev} 次)`)),
+    ids.length ? ids.map(id => renderPanel(S.browser.panels[id], S.changed.includes(id))) : h('div', { class:'mut' }, '面板区是空的。'));
+  document.getElementById('cols').replaceChildren(model, server, browser);
+
+  const free = document.getElementById('free');
+  free.replaceChildren(h('h2', null, '自由操作'),
+    h('div', { class:'group' }, h('b', null, '模型调用 update_panel'),
+      Object.keys(P).map(n => h('button', { onclick:() => dispatch(call(n)) }, LABELS[n]))),
+    h('div', { class:'group' }, h('b', null, '网络'),
+      [['up', '正常'], ['delayed', '延迟'], ['down', '断开']].map(([l, t]) => h('button', { class:S.link === l ? 'on' : '', onclick:() => dispatch({ t:'setLink', link:l }) }, t)),
+      h('button', { disabled:!S.inflight.length, onclick:() => dispatch({ t:'deliver', which:'oldest' }) }, '投递最旧的在途消息'),
+      h('button', { disabled:!S.inflight.length, onclick:() => dispatch({ t:'deliver', which:'newest' }) }, '投递最新的在途消息')),
+    h('div', { class:'group' }, h('b', null, '页面与运行'),
+      h('button', { onclick:() => dispatch({ t:'refresh' }) }, '刷新页面'),
+      h('button', { onclick:() => dispatch({ t:'endRun' }) }, '结束本次运行'),
+      h('button', { class:S.persist ? 'on' : '', onclick:() => dispatch({ t:'reset', persist:true }) }, '方案:服务端存快照(清空重来)'),
+      h('button', { class:!S.persist ? 'on' : '', onclick:() => dispatch({ t:'reset', persist:false }) }, '方案:只推送不存(清空重来)')));
+
+  const walk = document.getElementById('walk');
+  const cur = sc != null ? SCENARIOS[sc] : null;
+  walk.replaceChildren(h('h2', null, '引导场景(开始时会重置)'),
+    h('div', { class:'tabs' }, SCENARIOS.map((s, i) => h('button', { class:sc === i ? 'on' : '', onclick:() => startScenario(i) }, s.name))),
+    cur ? [h('p', null, cur.desc),
+      cur.steps.map((st, i) => h('button', { class:'step' + (i < idx ? ' done' : '') + (i === idx ? ' next' : ''), disabled:i !== idx,
+        onclick:() => { idx++; dispatch(st.a); } }, `${i + 1}. ${st.label}`))] : h('p', { class:'mut' }, '选一个场景开始。'));
+}
+render();
+</script>
+</body>
+</html>
