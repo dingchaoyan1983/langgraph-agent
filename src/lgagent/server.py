@@ -273,7 +273,7 @@ def create_app(engine_factory) -> FastAPI:
 
     @own
     async def compact(request: Request, user_id: str) -> Response:
-        await engine.compact(request.path_params["session_id"], user_id=user_id)
+        await engine_for(request).compact(request.path_params["session_id"], user_id=user_id)
         return Response(status_code=204)
 
     @own
@@ -391,7 +391,7 @@ def create_app(engine_factory) -> FastAPI:
         ("/sessions", list_sessions, ["GET"], None),
         ("/sessions/{session_id}", delete_session, ["DELETE"], None),
         ("/sessions/{session_id}/interrupt", interrupt, ["POST"], None),
-        Route("/sessions/{session_id}/compact", compact, methods=["POST"]),
+        ("/sessions/{session_id}/compact", compact, ["POST"], None),
         ("/sessions/{session_id}/messages", conversation, ["GET"], None),
         ("/sessions/{session_id}/attachments/{attachment_id}", download, ["GET"], None),
         ("/sessions/{session_id}/attachments/{attachment_id}/preview", preview, ["GET"], None),
