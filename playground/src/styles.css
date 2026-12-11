@@ -600,3 +600,12 @@ details[open] > summary .trace-chevron { transform: rotate(90deg); }
     transform: rotate(360deg);
   }
 }
+
+.shortcuts { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 6px 0; }
+.shortcut { padding: 3px 10px; font-size: 13px; border-radius: 999px; }
+.shortcut.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+.apply-card { margin: 6px 0 10px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 8px; }
+.apply-card p { margin: 0 0 6px; }
+.apply-body { max-height: 260px; overflow: auto; margin: 0 0 8px; }
+.apply-bar { display: flex; align-items: center; gap: 10px; }

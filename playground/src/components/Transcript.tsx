@@ -2,7 +2,9 @@ import { BrainCircuit, ChevronRight } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { Streamdown } from "streamdown";
 import "streamdown/styles.css";
+import type { ActionDecl } from "../core/host.ts";
 import { errorText, type AssistantTurn, type Block, type Task, type ToolCall, type Turn } from "../core/transcript.ts";
+import { ApplyCard } from "./ApplyCard.tsx";
 import { AttachmentChips } from "./Attachments.tsx";
 import { FormCard } from "./FormCard.tsx";
 import { KindBadge } from "./KindBadge.tsx";
@@ -61,6 +63,9 @@ export type Actions = {
   onReply: (callId: string, answer: Record<string, unknown>) => void;
   onCancel: (callId: string) => void;
   onAuthorize: (server: string) => void;
+  /** Tools whose finished calls the host page can apply, by tool name. */
+  hostActions: Record<string, ActionDecl>;
+  onApply: (method: string, input: Record<string, unknown>) => Promise<boolean>;
 };
 
 /** A Subagent's work: how far it got, and what it said and called as the Run's stream brought it. Once the Run is over and the page reloaded, only the call's own result is left. */
@@ -86,30 +91,34 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
   const summary = useMemo(() => short(call.args), [call.args]);
   const showArgs = call.kind !== "subagent" && !call.form;
   const argsText = useMemo(() => (open && showArgs ? JSON.stringify(call.args, null, 2) : ""), [open, showArgs, call.args]);
+  const decl = actions?.hostActions[call.name];
   return (
-    <details className={`call ${call.kind}`} open={open} onToggle={(e) => toggled(e.currentTarget)}>
-      <summary>
-        <ChevronRight className="trace-chevron" size={14} aria-hidden />
-        <KindBadge kind={call.kind} server={call.server} /> <code>{call.name}</code> <small className="call-args muted">{summary}</small> <Status status={label(call)} />
-      </summary>
-      {call.form && actions && (
-        <FormCard
-          callId={call.id}
-          fields={call.form.fields}
-          state={call.form.state}
-          disabled={actions.busy}
-          onSubmit={(answer) => actions.onReply(call.id, answer)}
-          onCancel={() => actions.onCancel(call.id)}
-        />
-      )}
-      {open && (
-        <>
-          {call.task && <SubagentView task={call.task} />}
-          {showArgs && <Clipped text={argsText} />}
-          {call.result !== undefined && <Clipped text={call.result} className="result" />}
-        </>
-      )}
-    </details>
+    <>
+      <details className={`call ${call.kind}`} open={open} onToggle={(e) => toggled(e.currentTarget)}>
+        <summary>
+          <ChevronRight className="trace-chevron" size={14} aria-hidden />
+          <KindBadge kind={call.kind} server={call.server} /> <code>{call.name}</code> <small className="call-args muted">{summary}</small> <Status status={label(call)} />
+        </summary>
+        {call.form && actions && (
+          <FormCard
+            callId={call.id}
+            fields={call.form.fields}
+            state={call.form.state}
+            disabled={actions.busy}
+            onSubmit={(answer) => actions.onReply(call.id, answer)}
+            onCancel={() => actions.onCancel(call.id)}
+          />
+        )}
+        {open && (
+          <>
+            {call.task && <SubagentView task={call.task} />}
+            {showArgs && <Clipped text={argsText} />}
+            {call.result !== undefined && <Clipped text={call.result} className="result" />}
+          </>
+        )}
+      </details>
+      {decl && actions && call.status === "done" && <ApplyCard decl={decl} args={call.args} onApply={actions.onApply} />}
+    </>
   );
 }
 

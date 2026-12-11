@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { HttpError } from "../core/api.ts";
 import { mimeOf } from "../core/attachments.ts";
 import type { Opened } from "../core/chat.ts";
+import { NO_HOST, type Host } from "../core/host.ts";
 import { addWork, canCompact, toTurns, type View, type Work } from "../core/transcript.ts";
 import type { chatLink } from "../core/transport.ts";
 import type { History, OutgoingAttachment } from "../core/types.ts";
@@ -28,10 +29,12 @@ type Props = {
   /** Compresses the Session on the engine and gives back what it now stores. */
   onCompact: () => Promise<History>;
   onAuthorize: (server: string) => void;
+  /** The host page that opened this window, when there is one. */
+  host?: Host;
 };
 
 /** One open Session: `useChat` holds its messages and talks to the engine, and this shows them. It is made anew for every Session opened. */
-export function Conversation({ session, title, link, onStop, onRunning, onRunEnded, loadInterrupted, onCompact, onAuthorize }: Props) {
+export function Conversation({ session, title, link, onStop, onRunning, onRunEnded, loadInterrupted, onCompact, onAuthorize, host = NO_HOST }: Props) {
   const [work, setWork] = useState<Work>({});
   const [needsAuth, setNeedsAuth] = useState<string[]>([]);
   const [outcome, setOutcome] = useState<Pick<View, "end" | "error">>(session.history.interrupted ? { end: "interrupted" } : {});
@@ -123,13 +126,25 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
     setNeedsAuth([]);
   };
 
-  const send = async (text: string, files: OutgoingAttachment[]): Promise<boolean> => {
+  const send = async (text: string, files: OutgoingAttachment[], shortcut?: string): Promise<boolean> => {
+    let body = text;
+    if (shortcut) {
+      // The page builds the message: the shortcut's instruction, what the user asked for, and the page's own data. The chat does not look inside it.
+      try {
+        const reply = (await host.call("shortcut.resolve", { id: shortcut, prompt: text }, 5000)) as { text?: unknown } | undefined;
+        if (typeof reply?.text !== "string" || !reply.text.trim()) throw new Error("宿主页面没有返回要发送的消息");
+        body = reply.text;
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : String(err));
+        return false;
+      }
+    }
     following.current = true;
     begin();
     sending.current = true;
     refused.current = false;
     const attached = files.map((f) => ({ type: "file" as const, mediaType: mimeOf(f.name), filename: f.name, url: `data:${mimeOf(f.name)};base64,${f.data}` }));
-    await sendMessage({ parts: [...(text ? [{ type: "text" as const, text }] : []), ...attached] });
+    await sendMessage({ parts: [...(body ? [{ type: "text" as const, text: body }] : []), ...attached] });
     sending.current = false;
     return !refused.current;
   };
@@ -140,8 +155,8 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
   };
 
   // The handlers reach for what is current when they are called, so `actions` only changes with the Session and with whether a Run is going.
-  const latest = useRef({ begin, addToolOutput, onAuthorize });
-  latest.current = { begin, addToolOutput, onAuthorize };
+  const latest = useRef({ begin, addToolOutput, onAuthorize, host });
+  latest.current = { begin, addToolOutput, onAuthorize, host };
   const actions = useMemo<Actions>(
     () => ({
       sessionId: session.id,
@@ -155,8 +170,10 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
         void latest.current.addToolOutput({ tool: "AskForm", toolCallId: callId, state: "output-error", errorText: "" });
       },
       onAuthorize: (server) => latest.current.onAuthorize(server),
+      hostActions: host.manifest.actions,
+      onApply: async (method, input) => ((await latest.current.host.call(method, input)) as { applied?: boolean } | undefined)?.applied === true,
     }),
-    [session.id, running],
+    [session.id, running, host.manifest],
   );
 
   const compact = async () => {
@@ -201,7 +218,7 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
           {notice} <button type="button" onClick={() => setNotice(null)}>关闭</button>
         </p>
       )}
-      <Composer running={running} onSend={send} onStop={() => void onStop()} onCompact={() => void compact()} canCompact={canCompact(messages) && !resumable} compacting={compacting} />
+      <Composer running={running} onSend={send} onStop={() => void onStop()} onCompact={() => void compact()} canCompact={canCompact(messages) && !resumable} compacting={compacting} shortcuts={host.manifest.shortcuts} />
     </>
   );
 }

@@ -1,6 +1,7 @@
 import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import { useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { ACCEPT, LIMITS, checkFile, formatSize, readFile } from "../core/attachments.ts";
+import type { Shortcut } from "../core/host.ts";
 import type { OutgoingAttachment } from "../core/types.ts";
 
 export function Composer({
@@ -10,19 +11,25 @@ export function Composer({
   onCompact,
   canCompact,
   compacting,
+  shortcuts = [],
 }: {
   running: boolean;
-  /** Resolves to `false` when the engine would not take the message, so it is kept for another try. */
-  onSend: (text: string, files: OutgoingAttachment[]) => Promise<boolean>;
+  /** Resolves to `false` when the message was not taken (the engine refused it, or the host page could not build it), so it is kept for another try. */
+  onSend: (text: string, files: OutgoingAttachment[], shortcut?: string) => Promise<boolean>;
   onStop: () => void;
   onCompact: () => void;
   canCompact: boolean;
   compacting: boolean;
+  /** What the host page registered. At most one is picked at a time, and it goes with the next message. */
+  shortcuts?: Shortcut[];
 }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<OutgoingAttachment[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  // A shortcut the page no longer offers (it was left) is as good as none.
+  const shortcut = shortcuts.some((s) => s.id === picked) ? picked : null;
 
   const pick = async (e: ChangeEvent<HTMLInputElement>) => {
     const chosen = Array.from(e.target.files ?? []);
@@ -37,11 +44,12 @@ export function Composer({
 
   const send = async () => {
     const body = text.trim();
-    if ((!body && files.length === 0) || running || compacting) return;
-    const sent = { text: body, files };
+    if ((!body && files.length === 0 && !shortcut) || running || compacting) return;
+    const sent = { text: body, files, shortcut };
     setText("");
     setFiles([]);
-    if (!(await onSend(sent.text, sent.files))) {
+    if (await onSend(sent.text, sent.files, sent.shortcut ?? undefined)) setPicked(null);
+    else {
       setText(sent.text);
       setFiles(sent.files);
     }
@@ -57,6 +65,22 @@ export function Composer({
   return (
     <div className="composer">
       {problem && <p role="alert">{problem}</p>}
+      {shortcuts.length > 0 && (
+        <div className="shortcuts">
+          {shortcuts.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className={`shortcut${shortcut === s.id ? " on" : ""}`}
+              aria-pressed={shortcut === s.id}
+              disabled={running || compacting}
+              onClick={() => setPicked(shortcut === s.id ? null : s.id)}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+      )}
       {files.length > 0 && (
         <div className="chips">
           {files.map((f, i) => (
@@ -69,7 +93,7 @@ export function Composer({
           ))}
         </div>
       )}
-      <textarea aria-label="消息" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={key} rows={2} placeholder="输入消息，Enter 发送，Shift+Enter 换行" disabled={running || compacting} />
+      <textarea aria-label="消息" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={key} rows={2} placeholder={shortcut ? "补充要求（可留空），Enter 发送" : "输入消息，Enter 发送，Shift+Enter 换行"} disabled={running || compacting} />
       <div className="composer-bar">
         <input ref={picker} type="file" multiple hidden accept={ACCEPT} onChange={pick} aria-label="添加附件" />
         <button type="button" className="composer-button" aria-label="添加附件" title="添加附件" onClick={() => picker.current?.click()} disabled={running}>
@@ -83,7 +107,7 @@ export function Composer({
             <Square size={15} fill="currentColor" aria-hidden />
           </button>
         ) : (
-          <button type="button" className="composer-button primary" aria-label="发送" title="发送" onClick={send} disabled={!text.trim() && files.length === 0}>
+          <button type="button" className="composer-button primary" aria-label="发送" title="发送" onClick={send} disabled={!text.trim() && files.length === 0 && !shortcut}>
             <ArrowUp size={20} aria-hidden />
           </button>
         )}
