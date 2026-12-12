@@ -37,3 +37,11 @@ def test_rejects_an_invalid_answer(patch):
 def test_rejects_a_missing_field():
     with pytest.raises(InvalidAnswer):
         validate_answer(FIELDS, {k: v for k, v in VALID.items() if k != "name"})
+
+
+def test_schema_tells_the_model_how_to_offer_a_free_text_box():
+    from lgagent.tools import AskForm
+
+    custom = AskForm.model_json_schema()['$defs']['FormField']['properties']['custom']
+    assert 'free text' in custom['description']
+
