@@ -12,7 +12,11 @@ class FormField(BaseModel):
     type: Literal["string", "number", "integer", "boolean", "multiselect"]
     label: str = ""
     options: list[FormOption] = Field(default_factory=list)
-    custom: bool = False
+    custom: bool = Field(
+        default=False,
+        description="Set true to also show a free text box next to the options, so the user can type their own answer. "
+        "Without it the user can only pick one of the options; never write an option like 'other, I will type below'.",
+    )
 
 
 class InvalidAnswer(ValueError):
