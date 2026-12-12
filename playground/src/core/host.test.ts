@@ -4,7 +4,7 @@ import { EMPTY, NO_HOST, parseManifest } from "./host.ts";
 it("keeps what the page declared", () => {
   const raw = {
     shortcuts: [{ id: "a", label: "A" }],
-    actions: { ProposeMapping: { method: "mapping.apply", label: "应用", preview: { summary: "summary", body: "content" } } },
+    review: { method: "mapping.apply", label: "应用", contentTypes: ["python", "jinja"] },
   };
   expect(parseManifest(raw)).toEqual(raw);
 });
@@ -12,9 +12,14 @@ it("keeps what the page declared", () => {
 it("drops what is malformed and does not trust the shape", () => {
   const raw = {
     shortcuts: [{ id: "a", label: "A" }, { id: "", label: "x" }, { id: "b" }, "c", null],
-    actions: { Good: { method: "m", label: "L" }, NoMethod: { label: "L" }, NotAnObject: 3 },
+    review: { method: "m", label: "L", contentTypes: ["python", "", 3] },
   };
-  expect(parseManifest(raw)).toEqual({ shortcuts: [{ id: "a", label: "A" }], actions: { Good: { method: "m", label: "L", preview: {} } } });
+  expect(parseManifest(raw)).toEqual({ shortcuts: [{ id: "a", label: "A" }], review: { method: "m", label: "L", contentTypes: ["python"] } });
+});
+
+it("declares no review without a method, a label or a content type", () => {
+  const reviews = [{ label: "L", contentTypes: ["python"] }, { method: "m", contentTypes: ["python"] }, { method: "m", label: "L", contentTypes: [] }, "x"];
+  for (const review of reviews) expect(parseManifest({ shortcuts: [], review })).toEqual({ shortcuts: [] });
 });
 
 it("takes anything that is not an object as nothing declared", () => {

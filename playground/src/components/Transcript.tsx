@@ -2,9 +2,9 @@ import { BrainCircuit, ChevronRight } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { Streamdown } from "streamdown";
 import "streamdown/styles.css";
-import type { ActionDecl } from "../core/host.ts";
+import { REVIEW_TOOL, type Review } from "../core/host.ts";
 import { errorText, type AssistantTurn, type Block, type Task, type ToolCall, type Turn } from "../core/transcript.ts";
-import { ApplyCard } from "./ApplyCard.tsx";
+import { ReviewCard } from "./ReviewCard.tsx";
 import { AttachmentChips } from "./Attachments.tsx";
 import { FormCard } from "./FormCard.tsx";
 import { KindBadge } from "./KindBadge.tsx";
@@ -63,8 +63,8 @@ export type Actions = {
   onReply: (callId: string, answer: Record<string, unknown>) => void;
   onCancel: (callId: string) => void;
   onAuthorize: (server: string) => void;
-  /** Tools whose finished calls the host page can apply, by tool name. */
-  hostActions: Record<string, ActionDecl>;
+  /** What the host page applies, if it declared anything. */
+  review?: Review;
   onApply: (method: string, input: Record<string, unknown>) => Promise<boolean>;
 };
 
@@ -91,7 +91,7 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
   const summary = useMemo(() => short(call.args), [call.args]);
   const showArgs = call.kind !== "subagent" && !call.form;
   const argsText = useMemo(() => (open && showArgs ? JSON.stringify(call.args, null, 2) : ""), [open, showArgs, call.args]);
-  const decl = actions?.hostActions[call.name];
+  const { content_type: type, content } = call.args;
   return (
     <>
       <details className={`call ${call.kind}`} open={open} onToggle={(e) => toggled(e.currentTarget)}>
@@ -117,7 +117,9 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
           </>
         )}
       </details>
-      {decl && actions && call.status === "done" && <ApplyCard decl={decl} args={call.args} onApply={actions.onApply} />}
+      {actions && call.name === REVIEW_TOOL && call.status === "done" && typeof type === "string" && typeof content === "string" && (
+        <ReviewCard contentType={type} content={content} review={actions.review} onApply={actions.onApply} />
+      )}
     </>
   );
 }

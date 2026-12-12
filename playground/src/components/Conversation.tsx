@@ -170,7 +170,7 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
         void latest.current.addToolOutput({ tool: "AskForm", toolCallId: callId, state: "output-error", errorText: "" });
       },
       onAuthorize: (server) => latest.current.onAuthorize(server),
-      hostActions: host.manifest.actions,
+      review: host.manifest.review,
       onApply: async (method, input) => ((await latest.current.host.call(method, input)) as { applied?: boolean } | undefined)?.applied === true,
     }),
     [session.id, running, host.manifest],
