@@ -60,7 +60,7 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
     transport: link.transport,
     // A Run that is going in the Session: its stream comes again from its start, and replaces what the stored half of it showed.
     resume: session.running,
-    experimental_throttle: STREAM_THROTTLE_MS,
+    throttle: STREAM_THROTTLE_MS,
     sendAutomaticallyWhen: link.shouldSend,
     onData: (part: any) => {
       if (part.type.startsWith("data-subagent-")) {
