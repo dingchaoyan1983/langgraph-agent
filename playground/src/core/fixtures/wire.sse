@@ -1,0 +1,38 @@
+data: {"type":"start","messageId":"a-1"}
+
+data: {"type":"start-step"}
+
+data: {"type":"reasoning-start","id":"id-1"}
+
+data: {"type":"reasoning-delta","id":"id-1","delta":"hmm"}
+
+data: {"type":"reasoning-end","id":"id-1"}
+
+data: {"type":"text-start","id":"id-2"}
+
+data: {"type":"text-delta","id":"id-2","delta":"let me add"}
+
+data: {"type":"text-end","id":"id-2"}
+
+data: {"type":"tool-input-start","toolCallId":"c1","toolName":"add"}
+
+data: {"type":"tool-input-available","toolCallId":"c1","toolName":"add","input":{"a":2,"b":3},"providerMetadata":{"lgagent":{"kind":"unknown"}}}
+
+data: {"type":"tool-output-available","toolCallId":"c1","output":"5"}
+
+data: {"type":"finish-step"}
+
+data: {"type":"start-step"}
+
+data: {"type":"text-start","id":"id-3"}
+
+data: {"type":"text-delta","id":"id-3","delta":"sum=5"}
+
+data: {"type":"text-end","id":"id-3"}
+
+data: {"type":"finish-step"}
+
+data: {"type":"finish","finishReason":"stop"}
+
+data: [DONE]
+
