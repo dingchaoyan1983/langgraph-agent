@@ -22,17 +22,20 @@
 | `manifest.get` | 聊天 → 页面 | 无 | `Manifest` |
 | `manifest.changed`（notify） | 页面 → 聊天 | `Manifest` | — |
 | `shortcut.resolve` | 聊天 → 页面 | `{ id: string; prompt: string }`：选中的快捷方式，和用户在输入框里写的要求（可为空串） | `{ text: string }`：页面拼好的完整消息（快捷方式的指令、用户的要求、页面数据），聊天原样发给 Agent；页面不接受时抛错，错误文字显示在聊天里，消息不发出 |
-| 清单里 `review.method` 声明的应用方法（映射页是 `mapping.apply`） | 聊天 → 页面 | `{ content_type: string; content: string }`：用户点“应用”的那份提案 | `{ applied: boolean }` |
+| 清单里某个快捷方式的 `review.method`（映射页是 `mapping.generate.apply`、`mapping.revise.apply`，即 `<快捷方式 id>.apply`） | 聊天 → 页面 | `{ content_type: string; content: string }`：用户点“应用”的那份提案 | `{ applied: boolean }` |
 
 ```ts
 type Manifest = {
-  shortcuts: { id: string; label: string }[];
-  // the content types the page can apply; the chat shows an Apply button on a proposal of one of them
-  review?: { method: string; label: string; contentTypes: string[] };
+  shortcuts: {
+    id: string;
+    label: string;
+    // the content types this shortcut's proposals can be applied as; the chat shows an Apply button on a proposal of one of them
+    review?: { method: string; label: string; contentTypes: string[] };
+  }[];
 };
 ```
 
-聊天对每个已完成的 `ProposeContent` 调用画评审卡片（内容类型加内容），不依赖页面是否连上；只有 `review.contentTypes` 含该内容类型时才有“应用”按钮。清单里格式不对的条目被丢弃，`contentTypes` 为空等于没有声明 `review`。
+聊天对每个已完成的 `ProposeContent` 调用画评审卡片（内容类型加内容），不依赖页面是否连上；只有某个快捷方式的 `review.contentTypes` 含该内容类型时才有“应用”按钮，点击调用那个快捷方式的 `review.method`。提案不带快捷方式 id，所以有多个快捷方式接收同一内容类型时，聊天取清单里第一个。清单里格式不对的条目被丢弃，`contentTypes` 为空等于这个快捷方式没有 `review`。
 
 ## 建立连接
 
@@ -47,5 +50,5 @@ type Manifest = {
 ## 新增一个交互
 
 1. Agent：不用加工具。别的工具产出、需要用户过目的内容，由 Skill 写明用 `ProposeContent(content_type, content)` 逐字提交。
-2. 宿主页面：在 `manifest.review` 里声明 `{ method, label, contentTypes }`，写这个方法（确认界面，写入页面或同步到页面对接的外部系统，返回 `{ applied }`）；需要时登记快捷方式并实现 `shortcut.resolve`。
+2. 宿主页面：在要登记的快捷方式里声明 `review: { method, label, contentTypes }`，写这个方法（确认界面，写入页面或同步到页面对接的外部系统，返回 `{ applied }`）并实现 `shortcut.resolve`。
 3. 聊天：不用改。

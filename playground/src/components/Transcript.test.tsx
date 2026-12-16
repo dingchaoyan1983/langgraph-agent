@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const actions = { sessionId: "s1", busy: false, onReply: () => {}, onCancel: () => {}, onAuthorize: () => {}, onApply: async () => false };
+const actions = { sessionId: "s1", busy: false, onReply: () => {}, onCancel: () => {}, onAuthorize: () => {}, onApply: async () => false, reviewFor: () => undefined };
 const answer = (text: string): Turn => ({ type: "assistant", blocks: [{ type: "text", text }], needsAuth: [] });
 
 it("leaves a turn alone when only a later turn changes", () => {
@@ -36,7 +36,8 @@ const proposal = (status: "done" | "running", args: Record<string, unknown> = { 
   needsAuth: [],
   blocks: [{ type: "tool", call: { id: "c1", name, args, status, result: "ok", kind: "builtin" } }],
 });
-const review = { method: "mapping.apply", label: "应用到映射", contentTypes: ["python", "jinja"] };
+const review = { method: "mapping.generate.apply", label: "应用到映射", contentTypes: ["python", "jinja"] };
+const reviewFor = (type: string) => (review.contentTypes.includes(type) ? review : undefined);
 
 it("shows a finished proposal for review even when no host page is connected", () => {
   const { getByText, queryByRole } = render(<Transcript turns={[proposal("done")]} running={false} actions={actions} />);
@@ -45,20 +46,20 @@ it("shows a finished proposal for review even when no host page is connected", (
 });
 
 it("offers Apply when the host page takes the content type", () => {
-  const { getByRole } = render(<Transcript turns={[proposal("done")]} running={false} actions={{ ...actions, review }} />);
+  const { getByRole } = render(<Transcript turns={[proposal("done")]} running={false} actions={{ ...actions, reviewFor }} />);
   expect(getByRole("button", { name: "应用到映射" })).toBeTruthy();
 });
 
 it("offers no Apply for a content type the host page does not take", () => {
   const json = { content_type: "json", content: "{}" };
-  const { getByText, queryByRole } = render(<Transcript turns={[proposal("done", json)]} running={false} actions={{ ...actions, review }} />);
+  const { getByText, queryByRole } = render(<Transcript turns={[proposal("done", json)]} running={false} actions={{ ...actions, reviewFor }} />);
   expect(getByText("{}")).toBeTruthy();
   expect(queryByRole("button", { name: "应用到映射" })).toBeNull();
 });
 
 it("shows nothing for a proposal still running, and nothing for another tool", () => {
-  const { queryByText, rerender } = render(<Transcript turns={[proposal("running")]} running actions={{ ...actions, review }} />);
+  const { queryByText, rerender } = render(<Transcript turns={[proposal("running")]} running actions={{ ...actions, reviewFor }} />);
   expect(queryByText("output = input")).toBeNull();
-  rerender(<Transcript turns={[proposal("done", undefined, "Skill")]} running={false} actions={{ ...actions, review }} />);
+  rerender(<Transcript turns={[proposal("done", undefined, "Skill")]} running={false} actions={{ ...actions, reviewFor }} />);
   expect(queryByText("output = input")).toBeNull();
 });

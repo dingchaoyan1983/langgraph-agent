@@ -1,25 +1,42 @@
 import { expect, it } from "vitest";
-import { EMPTY, NO_HOST, parseManifest } from "./host.ts";
+import { EMPTY, NO_HOST, parseManifest, reviewFor } from "./host.ts";
+
+const review = { method: "mapping.generate.apply", label: "应用到映射", contentTypes: ["python", "jinja"] };
 
 it("keeps what the page declared", () => {
-  const raw = {
-    shortcuts: [{ id: "a", label: "A" }],
-    review: { method: "mapping.apply", label: "应用", contentTypes: ["python", "jinja"] },
-  };
+  const raw = { shortcuts: [{ id: "mapping.generate", label: "生成映射", review }] };
   expect(parseManifest(raw)).toEqual(raw);
 });
 
 it("drops what is malformed and does not trust the shape", () => {
   const raw = {
-    shortcuts: [{ id: "a", label: "A" }, { id: "", label: "x" }, { id: "b" }, "c", null],
-    review: { method: "m", label: "L", contentTypes: ["python", "", 3] },
+    shortcuts: [
+      { id: "a", label: "A", review: { method: "m", label: "L", contentTypes: ["python", "", 3] } },
+      { id: "", label: "x" },
+      { id: "b" },
+      "c",
+      null,
+    ],
   };
-  expect(parseManifest(raw)).toEqual({ shortcuts: [{ id: "a", label: "A" }], review: { method: "m", label: "L", contentTypes: ["python"] } });
+  expect(parseManifest(raw)).toEqual({ shortcuts: [{ id: "a", label: "A", review: { method: "m", label: "L", contentTypes: ["python"] } }] });
 });
 
-it("declares no review without a method, a label or a content type", () => {
+it("keeps a shortcut that declares no usable review, without a review", () => {
   const reviews = [{ label: "L", contentTypes: ["python"] }, { method: "m", contentTypes: ["python"] }, { method: "m", label: "L", contentTypes: [] }, "x"];
-  for (const review of reviews) expect(parseManifest({ shortcuts: [], review })).toEqual({ shortcuts: [] });
+  for (const bad of reviews) expect(parseManifest({ shortcuts: [{ id: "a", label: "A", review: bad }] })).toEqual({ shortcuts: [{ id: "a", label: "A" }] });
+});
+
+it("finds the review of the first shortcut that takes the content type", () => {
+  const manifest = parseManifest({
+    shortcuts: [
+      { id: "none", label: "N" },
+      { id: "a", label: "A", review },
+      { id: "b", label: "B", review: { method: "b.apply", label: "B", contentTypes: ["python"] } },
+    ],
+  });
+  expect(reviewFor(manifest, "python")).toEqual(review);
+  expect(reviewFor(manifest, "json")).toBeUndefined();
+  expect(reviewFor(EMPTY, "python")).toBeUndefined();
 });
 
 it("takes anything that is not an object as nothing declared", () => {

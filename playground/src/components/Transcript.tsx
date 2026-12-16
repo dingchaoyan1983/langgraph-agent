@@ -63,8 +63,8 @@ export type Actions = {
   onReply: (callId: string, answer: Record<string, unknown>) => void;
   onCancel: (callId: string) => void;
   onAuthorize: (server: string) => void;
-  /** What the host page applies, if it declared anything. */
-  review?: Review;
+  /** The Apply review of the host page's shortcut that takes this content type, if there is one. */
+  reviewFor: (contentType: string) => Review | undefined;
   onApply: (method: string, input: Record<string, unknown>) => Promise<boolean>;
 };
 
@@ -118,7 +118,7 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
         )}
       </details>
       {actions && call.name === REVIEW_TOOL && call.status === "done" && typeof type === "string" && typeof content === "string" && (
-        <ReviewCard contentType={type} content={content} review={actions.review} onApply={actions.onApply} />
+        <ReviewCard contentType={type} content={content} review={actions.reviewFor(type)} onApply={actions.onApply} />
       )}
     </>
   );

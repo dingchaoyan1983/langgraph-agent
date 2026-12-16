@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { HttpError } from "../core/api.ts";
 import { mimeOf } from "../core/attachments.ts";
 import type { Opened } from "../core/chat.ts";
-import { NO_HOST, type Host } from "../core/host.ts";
+import { NO_HOST, reviewFor, type Host } from "../core/host.ts";
 import { addWork, canCompact, toTurns, type View, type Work } from "../core/transcript.ts";
 import type { chatLink } from "../core/transport.ts";
 import type { History, OutgoingAttachment } from "../core/types.ts";
@@ -170,7 +170,7 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
         void latest.current.addToolOutput({ tool: "AskForm", toolCallId: callId, state: "output-error", errorText: "" });
       },
       onAuthorize: (server) => latest.current.onAuthorize(server),
-      review: host.manifest.review,
+      reviewFor: (type) => reviewFor(host.manifest, type),
       onApply: async (method, input) => ((await latest.current.host.call(method, input)) as { applied?: boolean } | undefined)?.applied === true,
     }),
     [session.id, running, host.manifest],
