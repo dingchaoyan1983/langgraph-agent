@@ -21,6 +21,11 @@ it("drops what is malformed and does not trust the shape", () => {
   expect(parseManifest(raw)).toEqual({ shortcuts: [{ id: "a", label: "A", review: { method: "m", label: "L", contentTypes: ["python"] } }] });
 });
 
+it("keeps a boolean needsPrompt and treats anything else as not declared", () => {
+  const raw = { shortcuts: [{ id: "a", label: "A", needsPrompt: true }, { id: "b", label: "B", needsPrompt: false }, { id: "c", label: "C", needsPrompt: "yes" }, { id: "d", label: "D" }] };
+  expect(parseManifest(raw).shortcuts.map((s) => s.needsPrompt)).toEqual([true, false, undefined, undefined]);
+});
+
 it("keeps a shortcut that declares no usable review, without a review", () => {
   const reviews = [{ label: "L", contentTypes: ["python"] }, { method: "m", contentTypes: ["python"] }, { method: "m", label: "L", contentTypes: [] }, "x"];
   for (const bad of reviews) expect(parseManifest({ shortcuts: [{ id: "a", label: "A", review: bad }] })).toEqual({ shortcuts: [{ id: "a", label: "A" }] });

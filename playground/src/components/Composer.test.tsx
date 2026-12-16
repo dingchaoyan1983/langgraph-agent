@@ -10,6 +10,11 @@ const shortcuts = [
   { id: "mapping.generate", label: "生成映射" },
   { id: "mapping.revise", label: "修改当前映射" },
 ];
+const ruled = [
+  { id: "x.none", label: "无要求", needsPrompt: false },
+  { id: "x.must", label: "必填", needsPrompt: true },
+];
+const box = () => screen.getByLabelText("消息") as HTMLTextAreaElement;
 const pressed = (name: string) => (screen.getByRole("button", { name }) as HTMLButtonElement).getAttribute("aria-pressed");
 const sendButton = () => screen.getByRole("button", { name: "发送" }) as HTMLButtonElement;
 const type = (text: string) => fireEvent.change(screen.getByLabelText("消息"), { target: { value: text } });
@@ -66,4 +71,45 @@ it("does not let a shortcut be picked while a Run is going, and shows no row whe
   expect((screen.getByRole("button", { name: "生成映射" }) as HTMLButtonElement).disabled).toBe(true);
   rerender(<Composer {...base} />);
   expect(container.querySelector(".shortcuts")).toBeNull();
+});
+
+it("does not let a request be written for a shortcut that takes none, and keeps what was already written", async () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  render(<Composer {...base} onSend={onSend} shortcuts={ruled} />);
+  type("草稿");
+  fireEvent.click(screen.getByRole("button", { name: "无要求" }));
+  expect(box().disabled).toBe(true);
+  expect(box().value).toBe("草稿");
+  fireEvent.click(sendButton());
+  expect(onSend).toHaveBeenCalledWith("", [], "x.none");
+  await waitFor(() => expect(box().disabled).toBe(false));
+  expect(box().value).toBe("草稿");
+});
+
+it("cannot send a shortcut that needs a request until one is written", () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  render(<Composer {...base} onSend={onSend} shortcuts={ruled} />);
+  fireEvent.click(screen.getByRole("button", { name: "必填" }));
+  expect(sendButton().disabled).toBe(true);
+  fireEvent.keyDown(box(), { key: "Enter" });
+  expect(onSend).not.toHaveBeenCalled();
+  type("   ");
+  expect(sendButton().disabled).toBe(true);
+  type("改一下");
+  expect(sendButton().disabled).toBe(false);
+});
+
+it("leaves the written text alone when a no-request shortcut was not taken, and puts it back for the others", async () => {
+  const onSend = vi.fn().mockResolvedValue(false);
+  render(<Composer {...base} onSend={onSend} shortcuts={ruled} />);
+  type("草稿");
+  fireEvent.click(screen.getByRole("button", { name: "无要求" }));
+  fireEvent.click(sendButton());
+  await waitFor(() => expect(onSend).toHaveBeenCalled());
+  expect(box().value).toBe("草稿");
+  fireEvent.click(screen.getByRole("button", { name: "无要求" }));
+  fireEvent.click(screen.getByRole("button", { name: "必填" }));
+  type("改一下");
+  fireEvent.click(sendButton());
+  await waitFor(() => expect(box().value).toBe("改一下"));
 });

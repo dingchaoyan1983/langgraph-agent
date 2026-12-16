@@ -1,5 +1,5 @@
 export type Review = { method: string; label: string; contentTypes: string[] };
-export type Shortcut = { id: string; label: string; review?: Review };
+export type Shortcut = { id: string; label: string; needsPrompt?: boolean; review?: Review };
 export type Manifest = { shortcuts: Shortcut[] };
 export type Host = { manifest: Manifest; call: (method: string, payload?: unknown, timeoutMs?: number) => Promise<unknown> };
 
@@ -22,7 +22,9 @@ function parseReview(r: unknown): Review | undefined {
 export function parseManifest(raw: unknown): Manifest {
   if (!isRecord(raw)) return EMPTY;
   const shortcuts = (Array.isArray(raw.shortcuts) ? raw.shortcuts : []).flatMap((s): Shortcut[] =>
-    isRecord(s) && isText(s.id) && isText(s.label) ? [{ id: s.id, label: s.label, review: parseReview(s.review) }] : [],
+    isRecord(s) && isText(s.id) && isText(s.label)
+      ? [{ id: s.id, label: s.label, needsPrompt: typeof s.needsPrompt === "boolean" ? s.needsPrompt : undefined, review: parseReview(s.review) }]
+      : [],
   );
   return { shortcuts };
 }

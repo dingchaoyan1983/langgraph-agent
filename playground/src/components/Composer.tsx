@@ -29,7 +29,12 @@ export function Composer({
   const [picked, setPicked] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   // A shortcut the page no longer offers (it was left) is as good as none.
-  const shortcut = shortcuts.some((s) => s.id === picked) ? picked : null;
+  const current = shortcuts.find((s) => s.id === picked);
+  const shortcut = current?.id ?? null;
+  // The shortcut's rule for a request: true must be written, false may not be, otherwise it is up to the user.
+  const rule = current?.needsPrompt;
+  const typed = rule === false ? "" : text.trim();
+  const blocked = (!typed && files.length === 0 && !shortcut) || (rule === true && !typed);
 
   const pick = async (e: ChangeEvent<HTMLInputElement>) => {
     const chosen = Array.from(e.target.files ?? []);
@@ -43,14 +48,13 @@ export function Composer({
   };
 
   const send = async () => {
-    const body = text.trim();
-    if ((!body && files.length === 0 && !shortcut) || running || compacting) return;
-    const sent = { text: body, files, shortcut };
-    setText("");
+    if (blocked || running || compacting) return;
+    const sent = { text: typed, files, shortcut };
+    if (rule !== false) setText("");
     setFiles([]);
     if (await onSend(sent.text, sent.files, sent.shortcut ?? undefined)) setPicked(null);
     else {
-      setText(sent.text);
+      if (rule !== false) setText(sent.text);
       setFiles(sent.files);
     }
   };
@@ -93,7 +97,23 @@ export function Composer({
           ))}
         </div>
       )}
-      <textarea aria-label="消息" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={key} rows={2} placeholder={shortcut ? "补充要求（可留空），Enter 发送" : "输入消息，Enter 发送，Shift+Enter 换行"} disabled={running || compacting} />
+      <textarea
+        aria-label="消息"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={key}
+        rows={2}
+        placeholder={
+          rule === false
+            ? "这个快捷方式不需要补充要求"
+            : rule === true
+              ? "必填：请写下你的要求，Enter 发送"
+              : shortcut
+                ? "补充要求（可留空），Enter 发送"
+                : "输入消息，Enter 发送，Shift+Enter 换行"
+        }
+        disabled={running || compacting || rule === false}
+      />
       <div className="composer-bar">
         <input ref={picker} type="file" multiple hidden accept={ACCEPT} onChange={pick} aria-label="添加附件" />
         <button type="button" className="composer-button" aria-label="添加附件" title="添加附件" onClick={() => picker.current?.click()} disabled={running}>
@@ -107,7 +127,7 @@ export function Composer({
             <Square size={15} fill="currentColor" aria-hidden />
           </button>
         ) : (
-          <button type="button" className="composer-button primary" aria-label="发送" title="发送" onClick={send} disabled={!text.trim() && files.length === 0 && !shortcut}>
+          <button type="button" className="composer-button primary" aria-label="发送" title="发送" onClick={send} disabled={blocked}>
             <ArrowUp size={20} aria-hidden />
           </button>
         )}

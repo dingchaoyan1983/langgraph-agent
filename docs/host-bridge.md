@@ -21,7 +21,7 @@
 |---|---|---|---|
 | `manifest.get` | 聊天 → 页面 | 无 | `Manifest` |
 | `manifest.changed`（notify） | 页面 → 聊天 | `Manifest` | — |
-| `shortcut.resolve` | 聊天 → 页面 | `{ id: string; prompt: string }`：选中的快捷方式，和用户在输入框里写的要求（可为空串） | `{ text: string }`：页面拼好的完整消息（快捷方式的指令、用户的要求、页面数据），聊天原样发给 Agent；页面不接受时抛错，错误文字显示在聊天里，消息不发出 |
+| `shortcut.resolve` | 聊天 → 页面 | `{ id: string; prompt: string }`：选中的快捷方式，和用户在输入框里写的要求（可为空串） | `{ text: string }`：页面拼好的完整消息（快捷方式的指令、用户的要求、页面数据），聊天原样发给 Agent；页面不接受时抛错，错误文字显示在聊天里，消息不发出；快捷方式的 `needsPrompt` 为 `false` 时，聊天发来的 `prompt` 是空串，页面也会忽略它 |
 | 清单里某个快捷方式的 `review.method`（映射页是 `mapping.generate.apply`、`mapping.revise.apply`，即 `<快捷方式 id>.apply`） | 聊天 → 页面 | `{ content_type: string; content: string }`：用户点“应用”的那份提案 | `{ applied: boolean }` |
 
 ```ts
@@ -29,6 +29,8 @@ type Manifest = {
   shortcuts: {
     id: string;
     label: string;
+    // true: the user must write a request; false: the chat does not let the user write one; absent: optional
+    needsPrompt?: boolean;
     // the content types this shortcut's proposals can be applied as; the chat shows an Apply button on a proposal of one of them
     review?: { method: string; label: string; contentTypes: string[] };
   }[];
@@ -36,6 +38,8 @@ type Manifest = {
 ```
 
 聊天对每个已完成的 `ProposeContent` 调用画评审卡片（内容类型加内容），不依赖页面是否连上；只有某个快捷方式的 `review.contentTypes` 含该内容类型时才有“应用”按钮，点击调用那个快捷方式的 `review.method`。提案不带快捷方式 id，所以有多个快捷方式接收同一内容类型时，聊天取清单里第一个。清单里格式不对的条目被丢弃，`contentTypes` 为空等于这个快捷方式没有 `review`。
+
+聊天按每个快捷方式的 `needsPrompt` 限制输入框：`true` 时输入框为空不能发送，`false` 时输入框禁用且已写的字不发送，没写时选填；不是布尔值的当作没写。
 
 ## 建立连接
 
