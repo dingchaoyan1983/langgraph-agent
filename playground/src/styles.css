@@ -202,6 +202,27 @@ code {
   background: var(--danger);
 }
 
+.mcp .ready .dot {
+  background: #16a34a;
+}
+
+.mcp .indexing .dot,
+.mcp .pending .dot {
+  background: #d97706;
+}
+
+.upload {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.knowledge progress {
+  width: 100%;
+}
+
 .paste {
   display: flex;
   flex-direction: column;

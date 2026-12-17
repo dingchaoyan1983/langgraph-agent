@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
@@ -14,6 +15,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, Remove
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
+from llama_index.core.base.embeddings.base import BaseEmbedding
 
 from .attachments import (
     Attachment,
@@ -25,11 +27,13 @@ from .attachments import (
     clean_name,
     reference,
 )
-from .catalog import Catalog, McpStatus
+from .catalog import Catalog, McpStatus, personal_dir
 from .compaction import summarize, summary_message, window
+from .documents import Document, DocumentStore
 from .events import TASK_FAILED, TASK_FINISHED, TASK_STARTED, TASK_STOPPED, task_event
 from .forms import FormField, InvalidAnswer, validate_answer
 from .graph import build_graph
+from .knowledge import Knowledge, KnowledgeDisabled
 from .mcp_credentials import CredentialStore
 from .mcp_pool import DEFAULT_REDIRECT_URI, McpPool
 from .sessions import SessionPage, SessionStore, make_title
@@ -157,6 +161,8 @@ class Engine:
         model: BaseChatModel,
         guard_model: BaseChatModel,
         root: Path | None,
+        knowledge: Knowledge | None,
+        max_document_bytes: int,
     ):
         self._graph = graph
         self._saver = saver
@@ -170,6 +176,8 @@ class Engine:
         self._model = model
         self._guard_model = guard_model
         self._root = root
+        self._knowledge = knowledge
+        self.max_document_bytes = max_document_bytes
         # shortcut: in-process registry, valid for a single process; use a shared lock if the engine is ever scaled out.
         self._runs: dict[str, _Run] = {}
 
@@ -190,6 +198,9 @@ class Engine:
         max_attachments: int = 5,
         max_attachment_bytes: int = 5 * 1024 * 1024,
         guard_model: BaseChatModel | None = None,
+        embed_model: BaseEmbedding | None = None,
+        max_documents: int = 100,
+        max_document_bytes: int = 20 * 1024 * 1024,
     ) -> AsyncIterator["Engine"]:
         root_path = Path(root) if root else None
         async with AsyncSqliteSaver.from_conn_string(db_path) as saver:
@@ -208,9 +219,17 @@ class Engine:
             await sessions.setup()
             attachments = AttachmentStore(saver.conn, saver.lock)
             await attachments.setup()
+            knowledge = None
+            if root_path and embed_model is not None:
+                documents = DocumentStore(saver.conn, saver.lock)
+                await documents.setup()
+                await documents.fail_unfinished()
+                knowledge = Knowledge(
+                    documents, embed_model, partial(personal_dir, root_path), max_documents=max_documents, max_document_bytes=max_document_bytes
+                )
             pool = McpPool(allow_private_urls=allow_private_urls, credentials=credentials, redirect_uri=oauth_redirect_uri)
-            catalog = Catalog(root_path, pool, credentials)
-            engine = cls(graph, saver, catalog, sessions, attachments, max_steps, run_timeout, max_attachments, max_attachment_bytes, model, guard_model or model, root_path)
+            catalog = Catalog(root_path, pool, credentials, knowledge)
+            engine = cls(graph, saver, catalog, sessions, attachments, max_steps, run_timeout, max_attachments, max_attachment_bytes, model, guard_model or model, root_path, knowledge, max_document_bytes)
             try:
                 await engine._backfill()
                 yield engine
@@ -248,6 +267,8 @@ class Engine:
         # A task cancelled before its first step never reaches its own `finish`, which would leave its subscribers waiting forever.
         for run in runs:
             await run.finish(None)
+        if self._knowledge:
+            await self._knowledge.close()
         await self._catalog.close()
 
     def _config(self, session_id: str) -> dict:
@@ -446,6 +467,28 @@ class Engine:
         """Removes one of the user's personal MCP servers, with the connection and the credentials the user has for it."""
         self._require_valid_id(user_id)
         await self._catalog.remove(user_id, name)
+
+    @property
+    def knowledge_enabled(self) -> bool:
+        return self._knowledge is not None
+
+    def _knowledge_of(self, user_id: str) -> Knowledge:
+        self._require_valid_id(user_id)
+        if self._knowledge is None:
+            raise KnowledgeDisabled
+        return self._knowledge
+
+    async def knowledge_add(self, user_id: str, name: str, data: bytes) -> Document:
+        return await self._knowledge_of(user_id).add(user_id, name, data)
+
+    async def knowledge_list(self, user_id: str) -> list[Document]:
+        return await self._knowledge_of(user_id).documents(user_id)
+
+    async def knowledge_retry(self, user_id: str, doc_id: str) -> Document:
+        return await self._knowledge_of(user_id).retry(user_id, doc_id)
+
+    async def knowledge_delete(self, user_id: str, doc_id: str) -> None:
+        await self._knowledge_of(user_id).delete(user_id, doc_id)
 
     async def _abandon(self, session_id: str) -> None:
         calls = await self._unanswered_calls(session_id)

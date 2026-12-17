@@ -1,4 +1,4 @@
-import type { History, McpServer, NewMcpServer, SessionPage } from "./types.ts";
+import type { History, KnowledgeDocument, McpServer, NewMcpServer, SessionPage } from "./types.ts";
 
 export class HttpError extends Error {
   constructor(
@@ -113,5 +113,35 @@ export class Api {
 
   async mcpRemove(name: string): Promise<void> {
     await this.request(`/mcp/${encodeURIComponent(name)}`, { method: "DELETE" });
+  }
+
+  async knowledgeList(): Promise<KnowledgeDocument[]> {
+    return (await this.json<{ documents: KnowledgeDocument[] }>("/knowledge/documents")).documents;
+  }
+
+  /** XHR rather than fetch, because only it says how much of the body has gone; `onProgress` gets a fraction from 0 to 1. */
+  knowledgeUpload(file: File, onProgress: (fraction: number) => void): Promise<KnowledgeDocument> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", `/knowledge/documents/${encodeURIComponent(file.name)}`);
+      xhr.setRequestHeader("X-User-Id", this.user());
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(e.loaded / e.total);
+      };
+      xhr.onerror = () => reject(new Error("上传失败：网络错误"));
+      xhr.onload = async () => {
+        if (xhr.status >= 200 && xhr.status < 300) return resolve(JSON.parse(xhr.responseText) as KnowledgeDocument);
+        reject(new HttpError(xhr.status, await errorText(new Response(xhr.responseText, { status: xhr.status, statusText: xhr.statusText }))));
+      };
+      xhr.send(file);
+    });
+  }
+
+  knowledgeRetry(id: string): Promise<KnowledgeDocument> {
+    return this.json(`/knowledge/documents/${encodeURIComponent(id)}/retry`, { method: "POST" });
+  }
+
+  async knowledgeRemove(id: string): Promise<void> {
+    await this.request(`/knowledge/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 }

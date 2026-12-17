@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from http_helpers import frames, serving, types, user_message
+from fakes import KeywordEmbedding
+from http_helpers import frames, indexed, serving, types, user_message
 from playground_demo import make_guard, make_model, make_root
 
 
@@ -73,3 +74,13 @@ async def test_a_message_about_the_weather_is_blocked_by_the_demo_guard(db, root
         assert [e["type"] for e in await say(http, "what is the weather?")] == blocked
         assert [e["type"] for e in await say(http, "今天天气怎么样？", session="s3")] == blocked
         assert (await say(http, "hello", session="s2"))[-1]["type"] == "finish"
+
+
+async def test_the_knowledge_message_searches_the_documents_the_user_uploaded(db, root):
+    async with serving(db, make_model(), root=root, embed_model=KeywordEmbedding()) as (http, _):
+        await http.put("/knowledge/documents/apples.md", content=b"apple pie is sweet")
+        await indexed(http)
+        events = await say(http, "knowledge: tell me about apple")
+        assert calls_of(events) == [("KnowledgeSearch", "builtin", None)]
+        output = next(e["output"] for e in events if e["type"] == "tool-output-available")
+        assert output.startswith("[1] apples.md") and "apple pie is sweet" in output

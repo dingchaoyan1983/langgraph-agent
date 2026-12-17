@@ -1,4 +1,5 @@
-﻿import json
+﻿import asyncio
+import json
 from contextlib import asynccontextmanager
 
 import httpx
@@ -31,3 +32,13 @@ def user_message(text: str = "", *files: dict) -> dict:
     parts = [{"type": "text", "text": text}] if text else []
     parts += [{"type": "file", "url": f"data:{f.get('mime', 'text/plain')};base64,{f['data']}", "filename": f["name"]} for f in files]
     return {"messages": [{"id": "u1", "role": "user", "parts": parts}]}
+
+
+async def indexed(http, timeout: float = 5.0) -> list[dict]:
+    """The documents of the knowledge base once none of them is waiting or being indexed."""
+    async with asyncio.timeout(timeout):
+        while True:
+            documents = (await http.get("/knowledge/documents")).json()["documents"]
+            if all(d["status"] in ("ready", "failed") for d in documents):
+                return documents
+            await asyncio.sleep(0.01)

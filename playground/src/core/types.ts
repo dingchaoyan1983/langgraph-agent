@@ -44,3 +44,18 @@ export type NewMcpServer = {
 };
 
 export type OutgoingAttachment = { name: string; data: string };
+
+export type KnowledgeStatus = "pending" | "indexing" | "ready" | "failed";
+export type KnowledgeStage = "parsing" | "chunking" | "embedding" | "writing";
+/** A document of the user's knowledge base, as `GET /knowledge/documents` lists it; `progress` counts the chunks embedded so far. */
+export type KnowledgeDocument = {
+  id: string;
+  name: string;
+  size: number;
+  status: KnowledgeStatus;
+  stage: KnowledgeStage | null;
+  progress: { done: number; total: number };
+  error: string | null;
+  created_at: number;
+  updated_at: number;
+};

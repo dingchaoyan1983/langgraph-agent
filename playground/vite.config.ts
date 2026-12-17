@@ -11,6 +11,7 @@ export default defineConfig({
       "/health": engine,
       "/sessions": engine,
       "/mcp": engine,
+      "/knowledge": engine,
       "/oauth": engine,
     },
   },

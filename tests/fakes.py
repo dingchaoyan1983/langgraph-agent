@@ -5,6 +5,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
+from llama_index.core.base.embeddings.base import BaseEmbedding
 
 from lgagent.compaction import SUMMARY_PROMPT
 from lgagent.subagent import SUBAGENT_PROMPT
@@ -85,3 +86,38 @@ def summarizing():
 def prompt_text(prompt: list[BaseMessage]) -> str:
     """The words of a summary prompt's transcript."""
     return "\n".join(b["text"] for b in prompt[1].content if b["type"] == "text")
+
+
+class KeywordEmbedding(BaseEmbedding):
+    """Embeds a text as how often each keyword occurs in it, so a search is deterministic and needs no network."""
+
+    words: list[str] = ["apple", "banana", "cat"]
+    fail: bool = False
+    delay: float = 0
+    gate: asyncio.Event | None = None
+    batches: list[int] = []
+
+    def _vector(self, text: str) -> list[float]:
+        low = text.lower()
+        return [float(low.count(word)) + 0.01 for word in self.words]
+
+    def _get_query_embedding(self, query: str) -> list[float]:
+        return self._vector(query)
+
+    async def _aget_query_embedding(self, query: str) -> list[float]:
+        if self.fail:
+            raise RuntimeError("boom https://secret.example/v1?key=abc")
+        return self._vector(query)
+
+    def _get_text_embedding(self, text: str) -> list[float]:
+        return self._vector(text)
+
+    async def _aget_text_embeddings(self, texts: list[str]) -> list[list[float]]:
+        self.batches.append(len(texts))
+        if self.fail:
+            raise RuntimeError("boom https://secret.example/v1?key=abc")
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        return [self._vector(t) for t in texts]

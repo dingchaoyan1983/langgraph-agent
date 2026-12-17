@@ -7,6 +7,7 @@ No model key is needed. Type one of these in the playground:
     subagent  delegates a task; the Subagent calls a built-in tool and an MCP tool
     form      asks a question the page has to answer
     whoami    calls the tool of the OAuth MCP server `demo` (after you have authorized it)
+    knowledge searches the knowledge base for the message (upload a document in the page first; the demo embeds by counting the words apple, banana and cat)
     slow      takes 30 seconds, so there is time to press Stop
     weather   is outside the demo's topics: it is blocked (the page shows the 已拦截 badge); so is 天气
 anything else is echoed, with a note on the files that came along. The MCP server `demo` needs authorization.
@@ -22,7 +23,7 @@ from pathlib import Path
 import uvicorn
 from langchain_core.messages import HumanMessage, ToolMessage
 
-from fakes import FakeModel, ai, calls, is_subagent
+from fakes import FakeModel, KeywordEmbedding, ai, calls, is_subagent
 from lgagent.engine import Engine
 from lgagent.server import create_app
 from mcp_helpers import stdio_connection
@@ -57,6 +58,8 @@ def make_model() -> FakeModel:
         if is_subagent(messages):
             return calls((f"s{n}", "list_dir", {}), (f"s{n}b", "my_web_echo", {"text": "from the subagent"}))
         text = last_text(messages)
+        if "knowledge" in text:
+            return calls((f"k{n}", "KnowledgeSearch", {"query": text}))
         if "tools" in text:
             return calls(
                 (f"c{n}", "list_dir", {}),
@@ -112,7 +115,7 @@ async def serve(port: int) -> None:
         (root / "global" / "topics.md").write_text("Anything except the weather.", encoding="utf-8")
         redirect = f"http://127.0.0.1:{port}/oauth/callback"
         def engine_factory():
-            return Engine.open(str(Path(tmp) / "demo.db"), make_model(), guard_model=make_guard(), root=root, allow_private_urls=True, oauth_redirect_uri=redirect)
+            return Engine.open(str(Path(tmp) / "demo.db"), make_model(), guard_model=make_guard(), embed_model=KeywordEmbedding(delay=3), root=root, allow_private_urls=True, oauth_redirect_uri=redirect)
 
         config = uvicorn.Config(create_app(engine_factory), host="127.0.0.1", port=port, log_level="warning")
         print(f"demo engine on http://127.0.0.1:{port}  (point the playground at it: LGAGENT_URL=http://127.0.0.1:{port})", flush=True)

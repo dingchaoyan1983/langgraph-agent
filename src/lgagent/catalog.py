@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .events import MCP_NEEDS_AUTH
+from .knowledge import Knowledge
 from .mcp_config import McpServer, RejectedUrl, add_server, load_servers, personal_server, remove_server
 from .mcp_credentials import CredentialStore
 from .mcp_pool import McpPool
@@ -31,22 +32,28 @@ class McpStatus:
     status: str
 
 
+def personal_dir(root: Path, user_id: str) -> Path | None:
+    """The user's own folder under `root/users`, or None when the name only reaches it through a case-insensitive match with another user's."""
+    folder = root / "users" / user_id
+    # A case-insensitive filesystem would map `ALICE` onto the folder of `alice`, so only the exact name may use it.
+    if folder.exists() and (
+        folder.resolve().name != user_id or not any(entry.name == user_id for entry in folder.parent.iterdir())
+    ):
+        return None
+    return folder
+
+
 class Catalog:
     """What each user may use. `root/global` is for everyone, `root/users/<user_id>` for that user only; a personal entry wins over a global one of the same name."""
 
-    def __init__(self, root: Path | None, pool: McpPool, credentials: CredentialStore):
+    def __init__(self, root: Path | None, pool: McpPool, credentials: CredentialStore, knowledge: Knowledge | None = None):
         self._root = root
         self._pool = pool
         self._credentials = credentials
+        self._knowledge = knowledge
 
     def _personal_dir(self, user_id: str) -> Path | None:
-        folder = self._root / "users" / user_id
-        # A case-insensitive filesystem would map `ALICE` onto the folder of `alice`, so only the exact name may use it.
-        if folder.exists() and (
-            folder.resolve().name != user_id or not any(entry.name == user_id for entry in folder.parent.iterdir())
-        ):
-            return None
-        return folder
+        return personal_dir(self._root, user_id)
 
     def _servers(self, user_id: str) -> list[McpServer]:
         if not self._root:
@@ -64,6 +71,8 @@ class Catalog:
             everyone, mine = self._root / "global", self._personal_dir(user_id)
             if mine:
                 tools += workspace_tools(mine / WORKSPACE_DIR, load_allowlist(everyone / "shell.json"))
+                if self._knowledge:
+                    tools.append(self._knowledge.tool_for(user_id))
             skills = load_skills(everyone / "skills", *([mine / "skills"] if mine else []))
             if skills:
                 tools.append(skill_tool(skills))

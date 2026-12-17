@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Conversation } from "./components/Conversation.tsx";
+import { KnowledgePanel } from "./components/KnowledgePanel.tsx";
 import { McpPanel } from "./components/McpPanel.tsx";
 import { SessionList } from "./components/SessionList.tsx";
 import type { SessionInfo } from "./core/types.ts";
@@ -88,6 +89,8 @@ export function App() {
           onAdd={(server) => chat.addMcp(server)}
           onRemove={removeMcp}
         />
+        <h2>知识库</h2>
+        <KnowledgePanel key={state.user} api={api} />
       </aside>
       <main>
         {opened ? (

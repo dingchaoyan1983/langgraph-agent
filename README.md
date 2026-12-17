@@ -23,6 +23,7 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 | `LG_BASE_URL` | `https://www.dmxapi.cn/v1` | OpenAI 兼容的模型服务地址。 |
 | `LG_MODEL_TIMEOUT` | `60` | 单次模型请求超时，单位为秒。 |
 | `LG_GUARD_MODEL` | 同 `LG_MODEL` | 话题检查模型；有图片附件时需要支持图片输入。 |
+| `LG_EMBED_MODEL` | 无 | 知识库的 embedding 模型名（如 `qwen3.7-text-embedding`），经 `LG_BASE_URL` 与 `DMXAPI_API_KEY` 调用；不设则没有知识库，见[知识库](#知识库)。 |
 | `LG_ROOT` | `./agent-data` | CLI 和 HTTP 服务读取配置、Skill 和用户工作区的数据目录。SQLite 仍使用当前工作目录下的 `sessions.db`。 |
 | `LG_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8765/callback` | 终端交互模式的 MCP OAuth 回调地址；HTTP 服务不用它。 |
 | `LG_PUBLIC_URL` | `http://127.0.0.1:<后端端口>` | 浏览器能访问的 HTTP 服务地址；MCP OAuth 回调为 `{地址}/oauth/callback`。`--public-url` 优先。 |
@@ -46,6 +47,7 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 | `global/mcp.json`、`users/<user_id>/mcp.json` | 全局和个人的 MCP 服务配置，见[用户、Skill 与 MCP](#用户skill-与-mcp)。 |
 | `global/skills/<name>/SKILL.md`、`users/<user_id>/skills/<name>/SKILL.md` | 全局和个人的 Skill。 |
 | `users/<user_id>/workspace/` | 用户工作区，不是配置文件；同一用户的所有 Session 共用。 |
+| `users/<user_id>/knowledge/` | 用户知识库的原文件（`files/`）和向量索引（`index/`），不是配置文件；文档的状态在 `sessions.db` 的 `documents` 表。 |
 
 通过 Python 嵌入时，运行步数、超时和附件上限由 `Engine.open(...)` 参数配置，不是环境变量，见[引擎事件流](#引擎事件流约定)和[附件说明](#session-与附件)。
 
@@ -161,6 +163,17 @@ agent-data/
 
 限制：不防针对分类模型本身的越狱，也不防在消息里伪造 `</message>` 之类的标签；只防单条消息，多轮逐步引导不拦；Agent 通过工具或 MCP 取得的话题外内容、Agent 的回复都不检查；故意写得含糊的消息会因"拿不准放行"而通过；最坏情况下用户约等 3 分钟才收到 `error` 帧（60 秒超时乘上 2 次重试）。
 
+## 知识库
+
+每个用户有一个只属于自己的知识库（术语见 `CONTEXT.md`），用户往里放文档，Agent 用只读工具 `KnowledgeSearch(query)` 检索。为什么在进程内用 LlamaIndex 自建，见 `docs/adr/0006-in-process-llamaindex-knowledge-base.md`。
+
+- **启用**：设了 `LG_EMBED_MODEL` 才启用，并且要有数据目录（`serve` 和终端默认就有 `LG_ROOT=./agent-data`）；否则 `KnowledgeSearch` 不注册，下面的 `/knowledge` 接口返回 503。通过 Python 嵌入时用 `Engine.open(embed_model=, max_documents=100, max_document_bytes=20MB)`。
+- **文档**：txt、md、pdf（要有文字层）、docx，按内容校验；单个最多 20MB，每个用户最多 100 份。名字去掉目录；同名上传替换旧文档（先取消旧的入库、删旧文件和片段，再入库新的）。扫描件和图片没有 OCR，入库时失败（`no text could be extracted from the document`）。
+- **入库**：上传立即返回，后台依次解析、切分（LlamaIndex `SentenceSplitter`，512 个 token、重叠 64）、embedding（每 10 个片段一批）、写索引。状态 `pending → indexing → ready / failed`；`indexing` 时 `stage` 是 `parsing`、`chunking`、`embedding`、`writing`，`progress` 是 embedding 已完成的片段数和总数；失败时 `error` 是原因，只有我们写的文字或 `indexing failed: <异常类型>`。只有 `ready` 的文档能被检索。进程重启时没完成的文档变成 `failed`（`interrupted by a restart`），用 retry 重新入库。
+- **存放**：原文件在 `users/<user_id>/knowledge/files/<文档 id>.<扩展名>`，向量索引（`SimpleVectorStore`）在 `users/<user_id>/knowledge/index/`，状态在 `sessions.db` 的 `documents` 表。每次检索都把索引读进内存，适合几百份文档以内。
+- **检索**：`KnowledgeSearch` 取最相似的 5 个片段，每个是 `[n] 文件名 (similarity 0.83)` 加最多 500 字的摘录；纯向量，不重排，不设相似度阈值。没有任何文档时（没上传过，或都删光了；只有 `pending`、`failed` 的文档也算没有）返回 `The knowledge base has no documents.`，有文档但没有命中时返回 `No relevant passages found in the knowledge base.`；检索出错是工具错误 `search failed: <异常类型>`，不会当作没有命中。主 Agent 和 Subagent 都有这个工具，种类是 `builtin`。
+- **限制**：删除文档不清除旧对话里已有的检索结果和引用；话题限制只检查用户消息，不检查检索内容；没有 OCR、重排、混合检索和结构化的来源链接；文档片段会发给 embedding 服务，命中片段会随工具消息发给回答模型；终端 CLI 能检索，但上传只有 HTTP 接口。
+
 ## HTTP 服务
 
 `uv run lgagent serve` 把 Engine 暴露成 HTTP，Run 的流是 [Vercel AI SDK 的 UIMessageStream](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol#ui-message-stream-protocol)（`src/lgagent/server.py`、`src/lgagent/ui_stream.py`），前端直接用 `useChat`。它**信任 `X-User-Id` 请求头，不做认证、不做 TLS**：默认只监听 `127.0.0.1`，对外提供时要放在会做认证的网关后面，由网关写入这个头。`user_id` 和 `session_id` 的字符规则同上，不合法得到 400。
@@ -187,6 +200,10 @@ agent-data/
 | `POST /mcp/{name}/authorize/complete` `{"callback_url": "..."}` | 手工粘贴回调地址完成授权，204 |
 | `DELETE /mcp/{name}/authorize` | 取消进行中的授权，204 |
 | `GET /oauth/callback` | 浏览器授权后被重定向到这里，不带用户头 |
+| `PUT /knowledge/documents/{name}` | 上传文档，请求体是原始字节，201 返回文档 `{id, name, size, status, stage, progress: {done, total}, error, created_at, updated_at}`（`status` 为 `pending`）；同名替换旧文档。400 名字不合法、类型不支持、为空、内容与类型不符、超过每用户 100 份；413 超过上限；409 同名文档正被另一个请求替换；503 未启用（先于 413 判断） |
+| `GET /knowledge/documents` | `{"documents": [...]}`，新的在前；入库进度靠轮询它 |
+| `POST /knowledge/documents/{id}/retry` | 重新入库一份 `failed` 的文档，返回该文档；不是 `failed` 时 409 |
+| `DELETE /knowledge/documents/{id}` | 删除文档（原文件、索引片段、记录），正在入库的先取消，204；别人的或不存在的是 404 |
 
 流的每一帧是 `data: {JSON}`，以 `data: [DONE]` 结束，响应头是 `x-vercel-ai-ui-message-stream: v1`。一个 Run 是一条 assistant 消息，`start.messageId` 是 `a-<这个 Run 的用户消息 id>`；一次模型调用是一个 step（`start-step` / `finish-step`），里面依次是推理（`reasoning-start` / `reasoning-delta {delta}` / `reasoning-end`，模型返回了才有）、文字（`text-start` / `text-delta {delta}` / `text-end`）和工具调用（`tool-input-start`、`tool-input-available {toolCallId, toolName, input, providerMetadata: {lgagent: {kind, server?}}}`），工具跑完后是 `tool-output-available {output}` 或 `tool-output-error {errorText}`。引擎自己的事件走 `data-*` 帧：`data-subagent {subtaskId, title, status: running | completed | failed | stopped, toolCount, lastTool?}`（带 `id` = Subagent id，同 id 整体替换，是 Subagent 当前的进度）、`data-subagent-delta {subtaskId, text}`（`transient`，Subagent 说的话）、`data-subagent-call {subtaskId, callId, name, args, kind, server?}`（`transient`，Subagent 调用了一个工具）、`data-subagent-result {subtaskId, callId, content, status}`（`transient`，那个调用的结果，`status` 是 `success` 或 `error`，用 `callId` 和调用配对）；这三种帧都不进消息，客户端自己按到达顺序累加成 Subagent 的过程、`data-topic-blocked {text}`（用户消息被话题限制拦截，之后是同样内容的文字）、`data-mcp-needs-auth {server}`（`transient`）。最后是 `finish {finishReason}`、`abort`（被中断）或 `error {errorText: 异常类型名}`（话题检查失败时是 `TopicCheckFailed`，客户端应提示重发）。Form 暂停时 `AskForm` 的 `tool-input-available` 之后没有输出，流以 `finish {finishReason: "tool-calls"}` 结束；客户端把答案写进同一个工具部件，用 `form/reply`（或取消用 `form/cancel`）开一条新流，它接着写**同一条** assistant 消息。中断时，每个还没结束的 Subagent 先收到一帧终态 `data-subagent`（`stopped`，自己已经结束的不收）；历史接口没有这个信息，刷新之后看到的是没有结果的 `Task` 调用加 `interrupted: true`，客户端自己推断。
 
@@ -218,8 +235,9 @@ cd playground; pnpm install; pnpm dev # 终端 2：网页，http://localhost:517
 - **停止与续跑**：生成时按钮变成"停止"；Run 被打断（比如引擎重启）后，页面提示"继续"，直接发新消息则放弃它。运行中刷新页面，会重新接上这个 Run（`GET events`），从这个 Run 的开头回放。
 - **MCP 授权**：侧栏列出能用的 MCP 服务，需要授权的有"授权"按钮，会开一个新窗口走授权页；授权服务器把浏览器重定向回引擎的 `/oauth/callback`（默认 `http://127.0.0.1:8000`，浏览器必须访问得到，不然给 `lgagent serve` 配 `--public-url`），页面轮询状态自动更新。回不来时，在等待的 3 分钟内把浏览器最后的地址贴进输入框也可以完成。
 - **附件**：📎 选文件（图片和文本，最多 5 个、每个 5MB，与引擎默认一致），发出后点标签预览或下载；文件是用请求头取回再显示的，不是直接链接。
+- **知识库**：侧栏"知识库"一节：选文件上传（txt、md、pdf、docx，可多选）、列出文档的大小和状态、入库时显示 embedding 进度、失败的可以重试、可以删除。有文档在等待或入库时每 2 秒刷新一次，全部结束后停止。上传的字节进度用 XHR 显示。换用户后是那个用户自己的知识库。服务端没有配置 `LG_EMBED_MODEL` 时这一节提示"知识库未启用"。
 - **拦截**：被话题限制拦截的回复带"已拦截"徽标，实时和刷新后都有；`TopicCheckFailed` 显示为"话题检查失败，请重发"。
 
-不需要模型 key 的演示：`uv run python tests/playground_demo.py --port 8000` 起一个用脚本化模型的引擎，再 `pnpm dev`。在页面里发 `tools`（一次调用内置、Skill、MCP 和不存在的工具）、`subagent`、`form`、`slow`（30 秒，用来试"停止"）、`whoami`（授权 `demo` 之后调用它的 OAuth 工具），其余消息回显（小写）。关键字出现在消息里（包括附件的内容和文件名）就会触发。含 `weather` 或 `天气` 的消息会被话题限制拦截。
+不需要模型 key 的演示：`uv run python tests/playground_demo.py --port 8000` 起一个用脚本化模型的引擎，再 `pnpm dev`。在页面里发 `tools`（一次调用内置、Skill、MCP 和不存在的工具）、`subagent`、`form`、`slow`（30 秒，用来试"停止"）、`whoami`（授权 `demo` 之后调用它的 OAuth 工具）、`knowledge`（先在页面里上传文档，再发 `knowledge: ……`，演示模型会用整条消息检索；演示的 embedding 只数 apple、banana、cat 三个词，每批等 3 秒，方便看入库过程），其余消息回显（小写）。关键字出现在消息里（包括附件的内容和文件名）就会触发。含 `weather` 或 `天气` 的消息会被话题限制拦截。
 
 限制：工具结果只显示前 2000 个字符；Subagent 的过程只在 Run 进行时可见（运行中刷新重连会重放），Run 结束后刷新只剩 `Task` 调用的最终结果。

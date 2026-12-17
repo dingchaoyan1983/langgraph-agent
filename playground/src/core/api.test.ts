@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Api, HttpError } from "./api.ts";
 
 type Call = { url: string; method: string; headers: Record<string, string>; body?: string };
@@ -130,5 +130,74 @@ describe("Api", () => {
     expect(calls[0]).toMatchObject({ url: "/sessions/s1/attachments/a1/preview", headers: { "X-User-Id": "alice" } });
     expect(await file.blob.text()).toBe("hello");
     expect([file.contentType, file.truncated]).toEqual(["text/plain; charset=utf-8", true]);
+  });
+});
+
+class FakeXhr {
+  static last: FakeXhr;
+  method = "";
+  url = "";
+  headers: Record<string, string> = {};
+  body: unknown;
+  status = 0;
+  statusText = "";
+  responseText = "";
+  upload: { onprogress?: (e: { lengthComputable: boolean; loaded: number; total: number }) => void } = {};
+  onload: () => void = () => {};
+  onerror: () => void = () => {};
+  constructor() {
+    FakeXhr.last = this;
+  }
+  open(method: string, url: string) {
+    this.method = method;
+    this.url = url;
+  }
+  setRequestHeader(name: string, value: string) {
+    this.headers[name] = value;
+  }
+  send(body: unknown) {
+    this.body = body;
+  }
+}
+
+describe("knowledgeUpload", () => {
+  const original = globalThis.XMLHttpRequest;
+  beforeEach(() => {
+    globalThis.XMLHttpRequest = FakeXhr as unknown as typeof XMLHttpRequest;
+  });
+  afterEach(() => {
+    globalThis.XMLHttpRequest = original;
+  });
+
+  it("PUTs the file under its encoded name, as the user, and reports how much has gone", async () => {
+    const api = new Api(() => "alice");
+    const file = new File(["apple"], "我的 文档.md");
+    const seen: number[] = [];
+    const done = api.knowledgeUpload(file, (fraction) => seen.push(fraction));
+    const xhr = FakeXhr.last;
+    expect([xhr.method, xhr.url, xhr.headers["X-User-Id"], xhr.body]).toEqual(["PUT", `/knowledge/documents/${encodeURIComponent("我的 文档.md")}`, "alice", file]);
+    xhr.upload.onprogress?.({ lengthComputable: true, loaded: 1, total: 4 });
+    xhr.upload.onprogress?.({ lengthComputable: false, loaded: 2, total: 0 });
+    xhr.status = 201;
+    xhr.responseText = JSON.stringify({ id: "d1", name: "我的 文档.md" });
+    xhr.onload();
+    expect(await done).toMatchObject({ id: "d1" });
+    expect(seen).toEqual([0.25]);
+  });
+
+  it("rejects with the engine's own message", async () => {
+    const api = new Api(() => "alice");
+    const done = api.knowledgeUpload(new File(["x"], "a.exe"), () => {});
+    const xhr = FakeXhr.last;
+    xhr.status = 400;
+    xhr.responseText = JSON.stringify({ error: "document a.exe is not a supported type (txt, md, pdf, docx)" });
+    xhr.onload();
+    await expect(done).rejects.toMatchObject({ status: 400, message: "document a.exe is not a supported type (txt, md, pdf, docx)" });
+  });
+
+  it("rejects when the network fails", async () => {
+    const done = new Api(() => "alice").knowledgeUpload(new File(["x"], "a.md"), () => {});
+    FakeXhr.last.onerror();
+    await expect(done).rejects.toThrow("上传失败");
   });
 });

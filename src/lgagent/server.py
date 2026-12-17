@@ -19,6 +19,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingR
 from .attachments import Attachment, AttachmentNotFound, InvalidAttachment
 from .catalog import InvalidServer, NoPersonalServer, UnknownServer
 from .cli import DB_PATH, ROOT
+from .documents import DocumentExists
 from .engine import (
     CannotCompact,
     CompactionFailed,
@@ -33,9 +34,10 @@ from .engine import (
     WrongUser,
 )
 from .forms import InvalidAnswer
+from .knowledge import DocumentNotFound, InvalidDocument, KnowledgeDisabled, NotRetryable
 from .mcp_config import ServerExists
 from .mcp_oauth import AuthFailed
-from .models import make_guard_model, make_model
+from .models import make_embed_model, make_guard_model, make_model
 from .sessions import InvalidCursor
 from .ui_stream import BadMessage, encode, history, session_json, user_message
 
@@ -128,6 +130,11 @@ _REFUSALS: dict[type[Exception], tuple[int, str | None]] = {
     ServerExists: (409, "a server of that name exists already"),
     NoPersonalServer: (404, "no such personal server"),
     AuthFailed: (400, None),  # its text is ours, never the server's
+    KnowledgeDisabled: (503, "the knowledge base is not configured"),
+    InvalidDocument: (400, None),  # its text is ours
+    DocumentNotFound: (404, "not found"),
+    DocumentExists: (409, "a document of that name is being replaced; try again"),
+    NotRetryable: (409, "only a failed document can be retried"),
 }
 
 
@@ -377,6 +384,30 @@ def create_app(engine_factory) -> FastAPI:
         await engine_for(request).mcp_cancel(user_id, request.path_params["name"])
         return Response(status_code=204)
 
+    @_guarded
+    async def knowledge_list(request: Request, user_id: str) -> Response:
+        documents = await engine_for(request).knowledge_list(user_id)
+        return JSONResponse({"documents": [d.as_dict() for d in documents]})
+
+    @_guarded
+    async def knowledge_put(request: Request, user_id: str) -> Response:
+        engine = engine_for(request)
+        if not engine.knowledge_enabled:
+            raise KnowledgeDisabled  # before the body is read: a refusal that does not depend on how big it is
+        data = await _read(request, engine.max_document_bytes)
+        doc = await engine.knowledge_add(user_id, request.path_params["name"], data)
+        return JSONResponse(doc.as_dict(), status_code=201)
+
+    @_guarded
+    async def knowledge_retry(request: Request, user_id: str) -> Response:
+        doc = await engine_for(request).knowledge_retry(user_id, request.path_params["document_id"])
+        return JSONResponse(doc.as_dict())
+
+    @_guarded
+    async def knowledge_delete(request: Request, user_id: str) -> Response:
+        await engine_for(request).knowledge_delete(user_id, request.path_params["document_id"])
+        return Response(status_code=204)
+
     async def oauth_callback(request: Request) -> Response:
         # The browser comes back here with no user header; the one-time `state` in the URL says whose authorization this is.
         try:
@@ -406,6 +437,10 @@ def create_app(engine_factory) -> FastAPI:
         ("/mcp/{name}/authorize", authorize, ["POST"], None),
         ("/mcp/{name}/authorize", cancel_authorization, ["DELETE"], None),
         ("/mcp/{name}/authorize/complete", complete, ["POST"], CompleteBody),
+        ("/knowledge/documents", knowledge_list, ["GET"], None),
+        ("/knowledge/documents/{name}", knowledge_put, ["PUT"], None),
+        ("/knowledge/documents/{document_id}/retry", knowledge_retry, ["POST"], None),
+        ("/knowledge/documents/{document_id}", knowledge_delete, ["DELETE"], None),
         ("/oauth/callback", oauth_callback, ["GET"], None),
         ("/sessions/{session_id}/subagents/{subagent_id}/messages", subagent_history, ["GET"], None),
     ]
@@ -465,7 +500,7 @@ class Server(uvicorn.Server):
 
 async def serve(args: argparse.Namespace) -> None:
     def engine_factory():
-        return Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=f"{args.public_url}/oauth/callback")
+        return Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), embed_model=make_embed_model(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=f"{args.public_url}/oauth/callback")
 
     # Open streams must not hold the shutdown: the Runs behind them go on without a subscriber anyway.
     config = uvicorn.Config(create_app(engine_factory), host=args.host, port=args.port, timeout_graceful_shutdown=5)
