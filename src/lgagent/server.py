@@ -37,6 +37,7 @@ from .mcp_config import ServerExists
 from .mcp_oauth import AuthFailed
 from .models import make_guard_model, make_model
 from .sessions import InvalidCursor
+from .stt import InvalidAudio, TranscriptionFailed, make_transcriber
 from .ui_stream import BadMessage, encode, history, session_json, user_message
 
 
@@ -128,6 +129,8 @@ _REFUSALS: dict[type[Exception], tuple[int, str | None]] = {
     ServerExists: (409, "a server of that name exists already"),
     NoPersonalServer: (404, "no such personal server"),
     AuthFailed: (400, None),  # its text is ours, never the server's
+    InvalidAudio: (400, None),  # its text is ours
+    TranscriptionFailed: (502, "could not transcribe the audio"),
 }
 
 
@@ -220,8 +223,8 @@ SMALL_BODY = 64 * 1024  # an answer, a cancel message or a callback URL
 MAX_LIMIT_DIGITS = 9
 
 
-def create_app(engine_factory) -> FastAPI:
-    """The HTTP face of an Engine. It trusts `X-User-Id` and does no authentication: run it behind something that does."""
+def create_app(engine_factory, transcribe=None) -> FastAPI:
+    """The HTTP face of an Engine. It trusts `X-User-Id` and does no authentication: run it behind something that does. `transcribe` turns a WAV recording into text; without it there is no voice input."""
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         async with engine_factory() as engine:
@@ -377,6 +380,13 @@ def create_app(engine_factory) -> FastAPI:
         await engine_for(request).mcp_cancel(user_id, request.path_params["name"])
         return Response(status_code=204)
 
+    @_guarded
+    async def transcribe_audio(request: Request, user_id: str) -> Response:
+        if transcribe is None:
+            return _error(404, "voice input is not configured")
+        audio = await _read(request, engine_for(request).max_attachment_bytes)
+        return JSONResponse({"text": await transcribe(audio)})
+
     async def oauth_callback(request: Request) -> Response:
         # The browser comes back here with no user header; the one-time `state` in the URL says whose authorization this is.
         try:
@@ -406,6 +416,7 @@ def create_app(engine_factory) -> FastAPI:
         ("/mcp/{name}/authorize", authorize, ["POST"], None),
         ("/mcp/{name}/authorize", cancel_authorization, ["DELETE"], None),
         ("/mcp/{name}/authorize/complete", complete, ["POST"], CompleteBody),
+        ("/transcribe", transcribe_audio, ["POST"], None),
         ("/oauth/callback", oauth_callback, ["GET"], None),
         ("/sessions/{session_id}/subagents/{subagent_id}/messages", subagent_history, ["GET"], None),
     ]
@@ -468,7 +479,7 @@ async def serve(args: argparse.Namespace) -> None:
         return Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=f"{args.public_url}/oauth/callback")
 
     # Open streams must not hold the shutdown: the Runs behind them go on without a subscriber anyway.
-    config = uvicorn.Config(create_app(engine_factory), host=args.host, port=args.port, timeout_graceful_shutdown=5)
+    config = uvicorn.Config(create_app(engine_factory, transcribe=make_transcriber()), host=args.host, port=args.port, timeout_graceful_shutdown=5)
     await Server(config).serve()
 
 

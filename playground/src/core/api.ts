@@ -39,8 +39,9 @@ export class Api {
 
   private async request(path: string, { method = "GET", body, signal }: Init = {}): Promise<Response> {
     const headers: Record<string, string> = { "X-User-Id": this.user() };
-    if (body !== undefined) headers["Content-Type"] = "application/json";
-    const res = await this.fetcher(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+    const raw = body instanceof Blob;
+    if (body !== undefined) headers["Content-Type"] = raw ? body.type : "application/json";
+    const res = await this.fetcher(path, { method, headers, body: body === undefined ? undefined : raw ? body : JSON.stringify(body), signal });
     if (!res.ok) throw new HttpError(res.status, await errorText(res));
     return res;
   }
@@ -78,6 +79,11 @@ export class Api {
 
   async compact(id: string): Promise<void> {
     await this.request(`/sessions/${id}/compact`, { method: "POST" });
+  }
+
+  /** What a 16 kHz mono WAV recording says. */
+  async transcribe(wav: Blob): Promise<string> {
+    return (await this.json<{ text: string }>("/transcribe", { method: "POST", body: wav })).text;
   }
 
   /** A file of a message; fetched rather than linked, because the request has to carry the user header. */

@@ -23,6 +23,7 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 | `LG_BASE_URL` | `https://www.dmxapi.cn/v1` | OpenAI 兼容的模型服务地址。 |
 | `LG_MODEL_TIMEOUT` | `60` | 单次模型请求超时，单位为秒。 |
 | `LG_GUARD_MODEL` | 同 `LG_MODEL` | 话题检查模型；有图片附件时需要支持图片输入。 |
+| `LG_STT_MODEL` | `qwen3.8-omni-flash` | 语音输入的转写模型；走 `LG_BASE_URL` 的 `/chat/completions`，要能接收 `input_audio`。 |
 | `LG_ROOT` | `./agent-data` | CLI 和 HTTP 服务读取配置、Skill 和用户工作区的数据目录。SQLite 仍使用当前工作目录下的 `sessions.db`。 |
 | `LG_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8765/callback` | 终端交互模式的 MCP OAuth 回调地址；HTTP 服务不用它。 |
 | `LG_PUBLIC_URL` | `http://127.0.0.1:<后端端口>` | 浏览器能访问的 HTTP 服务地址；MCP OAuth 回调为 `{地址}/oauth/callback`。`--public-url` 优先。 |
@@ -176,6 +177,7 @@ agent-data/
 | `POST /sessions/{id}/form/reply` `{"answer": {...}}` | 回答待答 Form，响应是接着跑的 SSE 流 |
 | `POST /sessions/{id}/form/cancel` `{"message": "..."}`（可省略） | 取消待答 Form，响应同上 |
 | `POST /sessions/{id}/compact` | 压缩：把此前的对话（含附件内容）写成一份摘要，作为一条消息追加在 Session 末尾，204。之后模型读到的是这份摘要和它之后的消息，更早的原文不再给模型；原消息一条不删。再次压缩时，上一份摘要连同其后的消息写成新摘要。有进行中的 Run（`the session is busy`）或待答 Form 时 409；被中断而没续跑的 Run、上次压缩之后没有新消息时也是 409（说明原因）；摘要写不出来时 502（`could not compress the conversation`），Session 保持原样 |
+| `POST /transcribe` | 语音输入：请求体是 16 kHz 单声道 WAV 的原始字节，返回 `{"text": "…"}`（模型没听出内容时是空串）。不是 WAV 时 400，超过 `engine.max_attachment_bytes`（与附件共用的体积上限）时 413，转写失败时 502（`could not transcribe the audio`）；音频不保存、不记日志 |
 | `POST /sessions/{id}/resume` | 续跑被打断的 Run，响应同上 |
 | `GET /sessions/{id}/events` | 从头接上正在进行的 Run（断线重连用，`useChat` 的 `resumeStream`）；没有 Run 时是 204 |
 | `GET /sessions/{id}/messages` | `{"messages": [UIMessage, ...], "interrupted": bool}`：每条用户消息，和回答它的那个 Run 的一条 assistant 消息（id 是 `a-<用户消息 id>`）；带文件的用户消息有 `file` 部件，`url` 是下载地址，`providerMetadata.lgagent` 里是 `{id, size}`；被话题限制拦截的回复前有一个 `data-topic-blocked` 部件；没有结果的调用是 `input-available`（待答的 Form 也是）；模型的推理是该步开头的 `reasoning` 部件；压缩点是一条 `role: "system"` 的消息，部件是 `data-summary {text}` |

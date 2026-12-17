@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { MAX_SECONDS, type Clip, type Voice } from "../core/voice.ts";
 import { Composer } from "./Composer.tsx";
 
 afterEach(cleanup);
@@ -112,4 +113,144 @@ it("leaves the written text alone when a no-request shortcut was not taken, and 
   type("改一下");
   fireEvent.click(sendButton());
   await waitFor(() => expect(box().value).toBe("改一下"));
+});
+
+const clip = (over: Partial<Clip> = {}): Clip => ({ wav: new Blob(["RIFF"], { type: "audio/wav" }), seconds: 2, peak: 0.3, ...over });
+function fakeVoice({ heard = clip(), said = "你好" }: { heard?: Clip; said?: string | Promise<string> } = {}) {
+  const recording = { stop: vi.fn(async () => heard), cancel: vi.fn() };
+  const voice: Voice = { start: vi.fn(async () => recording), transcribe: vi.fn(async () => said) };
+  return { voice, recording };
+}
+const mic = (name = "语音输入") => screen.getByRole("button", { name }) as HTMLButtonElement;
+const speak = async () => {
+  fireEvent.click(mic());
+  fireEvent.click(await screen.findByRole("button", { name: "停止录音" }));
+};
+
+it("shows no microphone when the page cannot record", () => {
+  render(<Composer {...base} />);
+  expect(screen.queryByRole("button", { name: "语音输入" })).toBeNull();
+});
+
+it("records on one click, and on the next writes what was said at the end of the text", async () => {
+  const { voice } = fakeVoice({ said: "再看看日志" });
+  render(<Composer {...base} voice={voice} />);
+  type("帮我查一下");
+  await speak();
+  await waitFor(() => expect(box().value).toBe("帮我查一下 再看看日志"));
+  expect(voice.transcribe).toHaveBeenCalledWith(expect.any(Blob));
+  expect(mic().disabled).toBe(false);
+});
+
+it("does not add a space after text that already ends in one, nor before the first words", async () => {
+  const { voice } = fakeVoice({ said: "好" });
+  render(<Composer {...base} voice={voice} />);
+  await speak();
+  await waitFor(() => expect(box().value).toBe("好"));
+  type("看看\n");
+  await speak();
+  await waitFor(() => expect(box().value).toBe("看看\n好"));
+});
+
+it("does not send a recording that has no sound, and says so", async () => {
+  const { voice } = fakeVoice({ heard: clip({ peak: 0.001 }) });
+  render(<Composer {...base} voice={voice} />);
+  await speak();
+  expect((await screen.findByRole("alert")).textContent).toBe("没听到声音，请重试");
+  expect(voice.transcribe).not.toHaveBeenCalled();
+  expect(box().value).toBe("");
+});
+
+it("leaves the text alone and says so when nothing was recognized", async () => {
+  const { voice } = fakeVoice({ said: "  " });
+  render(<Composer {...base} voice={voice} />);
+  type("草稿");
+  await speak();
+  expect((await screen.findByRole("alert")).textContent).toBe("没识别到内容");
+  expect(box().value).toBe("草稿");
+});
+
+it("shows the server's words when the transcription fails, and can be used again", async () => {
+  const { voice } = fakeVoice();
+  voice.transcribe = vi.fn().mockRejectedValue(new Error("could not transcribe the audio"));
+  render(<Composer {...base} voice={voice} />);
+  await speak();
+  expect((await screen.findByRole("alert")).textContent).toBe("could not transcribe the audio");
+  await waitFor(() => expect(mic().disabled).toBe(false));
+});
+
+it("says the microphone cannot be used when the browser refuses it", async () => {
+  const { voice } = fakeVoice();
+  voice.start = vi.fn().mockRejectedValue(new Error("denied"));
+  render(<Composer {...base} voice={voice} />);
+  fireEvent.click(mic());
+  expect((await screen.findByRole("alert")).textContent).toBe("无法使用麦克风，请检查浏览器权限");
+  expect(mic().disabled).toBe(false);
+});
+
+it("cannot be started while a Run is going, while compressing, or for a shortcut that takes no request", () => {
+  const { voice } = fakeVoice();
+  const { rerender } = render(<Composer {...base} voice={voice} running />);
+  expect(mic().disabled).toBe(true);
+  rerender(<Composer {...base} voice={voice} compacting />);
+  expect(mic().disabled).toBe(true);
+  rerender(<Composer {...base} voice={voice} shortcuts={ruled} />);
+  expect(mic().disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "无要求" }));
+  expect(mic().disabled).toBe(true);
+});
+
+it("throws the recording away when a Run starts under it", async () => {
+  const { voice, recording } = fakeVoice();
+  const { rerender } = render(<Composer {...base} voice={voice} />);
+  fireEvent.click(mic());
+  await screen.findByRole("button", { name: "停止录音" });
+  rerender(<Composer {...base} voice={voice} running />);
+  expect(recording.cancel).toHaveBeenCalledTimes(1);
+  expect(mic().disabled).toBe(true);
+  expect(voice.transcribe).not.toHaveBeenCalled();
+});
+
+it("cannot send while a recording is being turned into text, and can afterwards", async () => {
+  let done!: (text: string) => void;
+  const { voice } = fakeVoice({ said: new Promise<string>((resolve) => (done = resolve)) });
+  const onSend = vi.fn().mockResolvedValue(true);
+  render(<Composer {...base} onSend={onSend} voice={voice} />);
+  type("先写一句");
+  await speak();
+  await waitFor(() => expect(mic("转写中").disabled).toBe(true));
+  expect(sendButton().disabled).toBe(true);
+  fireEvent.keyDown(box(), { key: "Enter" });
+  expect(onSend).not.toHaveBeenCalled();
+  await act(async () => done("再补一句"));
+  await waitFor(() => expect(box().value).toBe("先写一句 再补一句"));
+  expect(sendButton().disabled).toBe(false);
+});
+
+it("drops a transcription that comes back after the recording was given up", async () => {
+  let done!: (text: string) => void;
+  const { voice } = fakeVoice({ said: new Promise<string>((resolve) => (done = resolve)) });
+  const { rerender } = render(<Composer {...base} voice={voice} />);
+  await speak();
+  await waitFor(() => expect(voice.transcribe).toHaveBeenCalled());
+  rerender(<Composer {...base} voice={voice} running />);
+  await act(async () => done("晚到的话"));
+  expect(box().value).toBe("");
+});
+
+it("stops by itself after the longest recording", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { voice, recording } = fakeVoice();
+    render(<Composer {...base} voice={voice} />);
+    fireEvent.click(mic());
+    await act(async () => {});
+    expect(recording.stop).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MAX_SECONDS * 1000);
+    });
+    expect(recording.stop).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

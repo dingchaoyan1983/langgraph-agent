@@ -3,7 +3,7 @@ import { Conversation } from "./components/Conversation.tsx";
 import { McpPanel } from "./components/McpPanel.tsx";
 import { SessionList } from "./components/SessionList.tsx";
 import type { SessionInfo } from "./core/types.ts";
-import { api, chat, link, USER_ID, useChatState } from "./useChat.ts";
+import { api, chat, link, USER_ID, useChatState, voice } from "./useChat.ts";
 import { useHost } from "./useHost.ts";
 
 /** Opens the authorization page in a window made inside the click, which is the only time a browser allows it. */
@@ -97,6 +97,7 @@ export function App() {
             title={current?.title || "新会话"}
             link={link}
             host={host}
+            voice={voice}
             onStop={() => api.interrupt(opened.id).catch((err) => chat.fail(err))}
             onRunning={setRunning}
             onRunEnded={() => void chat.runEnded()}

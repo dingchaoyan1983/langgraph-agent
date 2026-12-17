@@ -12,6 +12,7 @@ export default defineConfig({
       "/sessions": engine,
       "/mcp": engine,
       "/oauth": engine,
+      "/transcribe": engine,
     },
   },
   test: { environment: "node", include: ["src/**/*.test.{ts,tsx}"] },
