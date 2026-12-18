@@ -18,9 +18,13 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 
 | 变量 | 默认值 | 用途 |
 |---|---|---|
-| `DMXAPI_API_KEY` | 无，使用真实模型时必填 | 模型服务的 API Key；不要提交真实密钥。 |
-| `LG_MODEL` | `deepseek-v4.1-flash-1017` | 主模型名称。 |
-| `LG_BASE_URL` | `https://www.dmxapi.cn/v1` | OpenAI 兼容的模型服务地址。 |
+| `LG_PROVIDER` | `openai` | 模型服务类型：`openai`（OpenAI 兼容端点）或 `bedrock`（Amazon Bedrock Converse）。 |
+| `DMXAPI_API_KEY` | 无，`LG_PROVIDER=openai` 时必填 | 模型服务的 API Key；不要提交真实密钥。 |
+| `LG_MODEL` | `deepseek-v4.1-flash-1017` | 主模型名称；`bedrock` 时必填，为 Bedrock 模型或推理配置文件 ID。 |
+| `LG_BASE_URL` | `https://www.dmxapi.cn/v1` | 仅 `openai`：OpenAI 兼容的模型服务地址。 |
+| `LG_REASONING_EFFORT` | 空 | 仅 `bedrock`：推理强度（`none/low/medium/high/xhigh/max`），只对支持的模型生效。 |
+| `AWS_REGION`、`AWS_BEARER_TOKEN_BEDROCK` 等 | 无 | 仅 `bedrock`：AWS 标准区域与凭证（Bedrock API Key 或 IAM 凭证链）。注意 Bedrock 单张图片上限 3.75 MB，低于附件默认的 5 MiB。详见下文[使用 Amazon Bedrock](#使用-amazon-bedrock)。 |
+| `AWS_PROFILE`、`AWS_CA_BUNDLE` | 无 | 仅 `bedrock`：AWS 标准变量，指定 profile 名；公司网络拦截 TLS 时指定网关根证书 PEM。 |
 | `LG_MODEL_TIMEOUT` | `60` | 单次模型请求超时，单位为秒。 |
 | `LG_GUARD_MODEL` | 同 `LG_MODEL` | 话题检查模型；有图片附件时需要支持图片输入。 |
 | `LG_ROOT` | `./agent-data` | CLI 和 HTTP 服务读取配置、Skill 和用户工作区的数据目录。SQLite 仍使用当前工作目录下的 `sessions.db`。 |
@@ -33,6 +37,52 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 | `LGAGENT_URL` | `http://127.0.0.1:8000` | Vite 代理转发的后端地址；`scripts/dev.sh` 会根据 `LG_HOST` 和 `LG_PORT` 设置它。 |
 
 修改环境变量后，重启对应的 CLI、HTTP 服务或 Vite。用 `bash scripts/serve.sh` 或 `bash scripts/dev.sh` 启动时可以把变量写进 `.env`；直接运行 `uv run lgagent` 不会自动加载该文件。启动脚本会用 Bash `source` 读取配置，只使用可信文件。
+
+### 使用 Amazon Bedrock
+
+默认走 OpenAI 兼容端点。`LG_PROVIDER=bedrock` 时改用 Bedrock Converse（`langchain-aws` 的 `ChatBedrockConverse`），主模型和 `LG_GUARD_MODEL` 都走 Bedrock。
+
+`.env` 示例：
+
+```bash
+LG_PROVIDER=bedrock
+LG_MODEL=global.moonshotai.kimi-k3   # Bedrock 模型 ID 或推理配置文件 ID，必填，没有默认值
+AWS_REGION=ap-southeast-2
+AWS_PROFILE=<profile 名>             # 用 Bedrock API Key 或环境变量里的密钥时不需要
+LG_MODEL_TIMEOUT=1200                # 长思考时调大，默认 60 秒
+```
+
+区域和凭证由 `langchain-aws` / boto3 读取，项目代码里没有这些变量；缺区域时启动即报 `You must specify a region`。
+
+**认证方式**（任选一种，boto3 按固定顺序查找）：
+
+| 方式 | 配置 | 说明 |
+|---|---|---|
+| Profile 里的临时密钥 | `~/.aws/credentials` 写 `aws_access_key_id`、`aws_secret_access_key`、`aws_session_token`；`~/.aws/config` 里同名 profile **不要**写 `sso_*` 行 | 可从 SSO 门户的"命令行或编程访问"复制；密钥通常几小时后过期（`ExpiredToken`），到期要重新复制。 |
+| SSO | `~/.aws/config` 里配 `[sso-session ...]` 和 profile 的 `sso_session`，再 `aws sso login --profile <名>` | profile 里写了 `sso_*` 时，boto3 优先走 SSO，不会用 `credentials` 里的同名密钥。 |
+| Bedrock API Key | `.env` 里设 `AWS_BEARER_TOKEN_BEDROCK` | 短期 key 最长 12 小时，只能在生成它的区域使用。 |
+| IAM 凭证链 | 标准 `AWS_ACCESS_KEY_ID` 等变量，或部署在 AWS 上时用实例/容器的 IAM 角色 | 服务端部署推荐。 |
+
+调用身份至少要有 `bedrock:InvokeModel` 和 `bedrock:InvokeModelWithResponseStream`，且账号已开通所选模型。
+
+**公司网络（TLS 拦截）**：出现 `CERTIFICATE_VERIFY_FAILED ... self-signed certificate in certificate chain` 时，说明网关（如 Netskope）重签了证书，而 boto3 不读 Windows 证书库。把网关的根证书导出成 PEM，在 `.env` 里设 `AWS_CA_BUNDLE=<PEM 路径>`（Windows 路径用正斜杠），或在 `~/.aws/config` 的 profile 里写 `ca_bundle = <PEM 路径>`。它会替换 boto3 的默认信任库，不要用关闭证书验证的办法绕过。
+
+**已知限制**：
+
+- 推理强度：`LG_REASONING_EFFORT` 只对模型档案里声明了强度档位的模型生效（如 Claude 5.x），其他模型只会告警并忽略。Kimi K3 的档案里没有，所以**目前无法关闭它的思考**，界面上会显示思考过程。
+- 图片：Bedrock 单张图片上限 3.75 MB，低于附件默认的 5 MiB；介于两者之间的图片会被 Bedrock 拒绝。
+- 并发：`ChatBedrockConverse` 没有原生 async，流在线程池里执行；并发流很多时可能受线程池和 boto 连接池（已设为 50）限制。
+- 报错：界面上只显示异常类型（如 `ClientError`），细节在服务端日志里。
+
+**常见错误**：
+
+| 报错 | 原因 |
+|---|---|
+| `404 ... 未配置模型 <模型 ID>`，堆栈里是 `langchain_openai` | `LG_PROVIDER` 没设成 `bedrock`，请求发到了 OpenAI 兼容端点。 |
+| `The specified sso-session does not exist` | profile 的 `sso_session` 在 `config` 里没有对应的 `[sso-session ...]` 段。 |
+| `Token for <会话> does not exist` / `InvalidGrantException` | SSO 没登录，或刷新令牌已失效，重新 `aws sso login`。有效期由 IAM Identity Center 管理员设置，本机无法延长。 |
+| `ExpiredToken` | `credentials` 里的临时密钥过期。 |
+| `AccessDeniedException` | 角色没有 Bedrock 权限，或账号没开通该模型。 |
 
 ### 配置文件
 
@@ -205,7 +255,7 @@ agent-data/
 `playground/` 是一个 React + Vite + TypeScript 的网页，用来看引擎的效果：会话列表、流式对话、工具调用（带种类徽标）、Subagent 的过程、Form、附件、停止与续跑、MCP 服务和授权。它只用上面的 HTTP 接口，不改引擎；聊天由 `@ai-sdk/react` 的 `useChat` 驱动，每个会话一个实例。
 
 ```powershell
-uv run lgagent serve                  # 终端 1：引擎，默认 http://127.0.0.1:8000（需要 DMXAPI_API_KEY）
+uv run lgagent serve                  # 终端 1：引擎，默认 http://127.0.0.1:8000（需要 DMXAPI_API_KEY，或 LG_PROVIDER=bedrock 与 AWS 凭证）
 cd playground; pnpm install; pnpm dev # 终端 2：网页，http://localhost:5173
 ```
 

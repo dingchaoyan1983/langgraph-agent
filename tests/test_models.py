@@ -1,3 +1,4 @@
+import pytest
 from langchain_core.messages import AIMessageChunk
 
 from lgagent.models import make_guard_model, make_model
@@ -34,3 +35,23 @@ def test_the_reasoning_of_the_chunks_adds_up_to_the_whole_of_it(monkeypatch):
     monkeypatch.setenv("DMXAPI_API_KEY", "k")
     whole = streamed({"content": "", "reasoning_content": "We "}).message + streamed({"content": "", "reasoning_content": "need"}).message
     assert whole.additional_kwargs["reasoning_content"] == "We need"
+
+
+def test_bedrock_provider_builds_a_converse_model_with_the_same_timeout_and_retry_cap(monkeypatch):
+    monkeypatch.setenv("LG_PROVIDER", "bedrock")
+    monkeypatch.setenv("LG_MODEL", "us.test.model")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "k")
+    model = make_model()
+    assert type(model).__name__ == "ChatBedrockConverse"
+    assert model.client.meta.config.read_timeout == 60
+    assert model.client.meta.config.retries["total_max_attempts"] == 3
+    monkeypatch.setenv("LG_GUARD_MODEL", "us.test.small")
+    assert type(make_guard_model()).__name__ == "ChatBedrockConverse"
+
+
+def test_bedrock_provider_needs_a_model_name(monkeypatch):
+    monkeypatch.setenv("LG_PROVIDER", "bedrock")
+    monkeypatch.delenv("LG_MODEL", raising=False)
+    with pytest.raises(SystemExit):
+        make_model()

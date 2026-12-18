@@ -1,5 +1,6 @@
 import os
 
+from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 
 
@@ -15,7 +16,26 @@ class ReasoningChatOpenAI(ChatOpenAI):
         return generation
 
 
-def make_model(name: str | None = None) -> ReasoningChatOpenAI:
+def _make_bedrock(name: str | None) -> BaseChatModel:
+    from botocore.config import Config  # imported here so the OpenAI path does not load boto3
+    from langchain_aws import ChatBedrockConverse
+
+    if not name:
+        raise SystemExit("LG_MODEL must name a Bedrock model or inference profile when LG_PROVIDER=bedrock")
+    return ChatBedrockConverse(
+        model=name,  # region and credentials come from the standard AWS environment variables / credential chain
+        streaming=True,
+        timeout=int(float(os.environ.get("LG_MODEL_TIMEOUT", "60"))),
+        max_retries=2,
+        reasoning_effort=os.environ.get("LG_REASONING_EFFORT") or None,
+        # shortcut: 50 connections for concurrent streams (botocore's default is 10); size it from real traffic.
+        config=Config(max_pool_connections=50),
+    )
+
+
+def make_model(name: str | None = None) -> BaseChatModel:
+    if os.environ.get("LG_PROVIDER", "openai") == "bedrock":
+        return _make_bedrock(name or os.environ.get("LG_MODEL"))
     api_key = os.environ.get("DMXAPI_API_KEY")
     if not api_key:
         raise SystemExit("DMXAPI_API_KEY is not set")
@@ -29,7 +49,7 @@ def make_model(name: str | None = None) -> ReasoningChatOpenAI:
     )
 
 
-def make_guard_model() -> ReasoningChatOpenAI | None:
+def make_guard_model() -> BaseChatModel | None:
     """The model for the topic check when `LG_GUARD_MODEL` names one; None leaves the check to the main model."""
     name = os.environ.get("LG_GUARD_MODEL")
     return make_model(name) if name else None
