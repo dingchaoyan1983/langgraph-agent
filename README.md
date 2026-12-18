@@ -27,7 +27,7 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 | `AWS_PROFILE`、`AWS_CA_BUNDLE` | 无 | 仅 `bedrock`：AWS 标准变量，指定 profile 名；公司网络拦截 TLS 时指定网关根证书 PEM。 |
 | `LG_MODEL_TIMEOUT` | `60` | 单次模型请求超时，单位为秒。 |
 | `LG_GUARD_MODEL` | 同 `LG_MODEL` | 话题检查模型；有图片附件时需要支持图片输入。 |
-| `LG_EMBED_MODEL` | 无 | 知识库的 embedding 模型名（如 `qwen3.7-text-embedding`），经 `LG_BASE_URL` 与 `DMXAPI_API_KEY` 调用；不设则没有知识库，见[知识库](#知识库)。 |
+| `LG_EMBED_MODEL` | 无 | 知识库的 embedding 模型名，没有默认值；不设则没有知识库，见[知识库](#知识库)。`LG_PROVIDER=openai` 时是 `LG_BASE_URL` 服务上的模型（如 `qwen3.7-text-embedding`），经 `DMXAPI_API_KEY` 调用；`bedrock` 时是 Bedrock 嵌入模型 ID（如 `amazon.titan-embed-text-v2:0`），区域与凭证同对话模型，不需要 `DMXAPI_API_KEY`。 |
 | `LG_STT_MODEL` | `qwen3.8-omni-flash` | 语音输入的转写模型；走 `LG_BASE_URL` 的 `/chat/completions`，要能接收 `input_audio`。 |
 | `LG_ROOT` | `./agent-data` | CLI 和 HTTP 服务读取配置、Skill 和用户工作区的数据目录。SQLite 仍使用当前工作目录下的 `sessions.db`。 |
 | `LG_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8765/callback` | 终端交互模式的 MCP OAuth 回调地址；HTTP 服务不用它。 |
@@ -219,6 +219,8 @@ agent-data/
 每个用户有一个只属于自己的知识库（术语见 `CONTEXT.md`），用户往里放文档，Agent 用只读工具 `KnowledgeSearch(query)` 检索。为什么在进程内用 LlamaIndex 自建，见 `docs/adr/0006-in-process-llamaindex-knowledge-base.md`。
 
 - **启用**：设了 `LG_EMBED_MODEL` 才启用，并且要有数据目录（`serve` 和终端默认就有 `LG_ROOT=./agent-data`）；否则 `KnowledgeSearch` 不注册，下面的 `/knowledge` 接口返回 503。通过 Python 嵌入时用 `Engine.open(embed_model=, max_documents=100, max_document_bytes=20MB)`。
+- **嵌入模型**：`LG_PROVIDER=bedrock` 时，`LG_EMBED_MODEL` 填 Bedrock 嵌入模型 ID，经 `langchain-aws` 的 `BedrockEmbeddings` 调用；调用身份要有 `bedrock:InvokeModel`。已验证的只有 `amazon.titan-embed-text-v2:0`：真实调用确认输出 1024 维，中文文档入库和检索可用；上下文 8K 来自 Bedrock 模型卡，没有单独验证。Cohere Embed（如 `cohere.embed-multilingual-v3`）可以配置但没有验证：它们走 AWS Marketplace 订阅，v3 的上下文只有 512 token，而我们的片段是 512 token 再加文件名等元数据，可能超长。
+- **更换嵌入模型**：旧向量不再兼容，也不会被检测。先在界面里把所有文档逐个删除（删除不需要计算向量），再重新上传；只删磁盘文件会留下 `sessions.db` 的 `documents` 表里的旧记录。
 - **文档**：txt、md、pdf（要有文字层）、docx，按内容校验；单个最多 20MB，每个用户最多 100 份。名字去掉目录；同名上传替换旧文档（先取消旧的入库、删旧文件和片段，再入库新的）。扫描件和图片没有 OCR，入库时失败（`no text could be extracted from the document`）。
 - **入库**：上传立即返回，后台依次解析、切分（LlamaIndex `SentenceSplitter`，512 个 token、重叠 64）、embedding（每 10 个片段一批）、写索引。状态 `pending → indexing → ready / failed`；`indexing` 时 `stage` 是 `parsing`、`chunking`、`embedding`、`writing`，`progress` 是 embedding 已完成的片段数和总数；失败时 `error` 是原因，只有我们写的文字或 `indexing failed: <异常类型>`。只有 `ready` 的文档能被检索。进程重启时没完成的文档变成 `failed`（`interrupted by a restart`），用 retry 重新入库。
 - **存放**：原文件在 `users/<user_id>/knowledge/files/<文档 id>.<扩展名>`，向量索引（`SimpleVectorStore`）在 `users/<user_id>/knowledge/index/`，状态在 `sessions.db` 的 `documents` 表。每次检索都把索引读进内存，适合几百份文档以内。

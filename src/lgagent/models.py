@@ -1,8 +1,11 @@
 import os
+from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI
+from llama_index.core.base.embeddings.base import BaseEmbedding
 from llama_index.embeddings.openai import OpenAIEmbedding
+from pydantic import PrivateAttr
 
 
 class ReasoningChatOpenAI(ChatOpenAI):
@@ -56,11 +59,50 @@ def make_guard_model() -> BaseChatModel | None:
     return make_model(name) if name else None
 
 
-def make_embed_model() -> OpenAIEmbedding | None:
-    """The embedding model for the knowledge base when `LG_EMBED_MODEL` names one, called through the same service as the chat model; None means there is no knowledge base."""
+class BedrockEmbedding(BaseEmbedding):
+    """A llama-index embedding model over `langchain_aws.BedrockEmbeddings`, which already speaks the Titan, Cohere and Nova request shapes and sends a Cohere query and a Cohere document as different input types.
+
+    The async methods are overridden because llama-index's defaults call the blocking ones on the event loop; `BedrockEmbeddings` runs its calls in worker threads.
+    """
+
+    _embeddings: Any = PrivateAttr()
+
+    def __init__(self, embeddings: Any, model_name: str):
+        super().__init__(model_name=model_name)
+        self._embeddings = embeddings
+
+    def _get_query_embedding(self, query: str) -> list[float]:
+        return self._embeddings.embed_query(query)
+
+    async def _aget_query_embedding(self, query: str) -> list[float]:
+        return await self._embeddings.aembed_query(query)
+
+    def _get_text_embedding(self, text: str) -> list[float]:
+        return self._embeddings.embed_documents([text])[0]
+
+    def _get_text_embeddings(self, texts: list[str]) -> list[list[float]]:
+        return self._embeddings.embed_documents(texts)
+
+    async def _aget_text_embeddings(self, texts: list[str]) -> list[list[float]]:
+        return await self._embeddings.aembed_documents(texts)
+
+
+def _make_bedrock_embed(name: str) -> BedrockEmbedding:
+    from botocore.config import Config  # imported here so the OpenAI path does not load boto3
+    from langchain_aws import BedrockEmbeddings
+
+    # region and credentials come from the standard AWS environment variables / credential chain
+    config = Config(read_timeout=int(float(os.environ.get("LG_MODEL_TIMEOUT", "60"))), retries={"total_max_attempts": 3})
+    return BedrockEmbedding(BedrockEmbeddings(model_id=name, config=config), name)
+
+
+def make_embed_model() -> BaseEmbedding | None:
+    """The embedding model for the knowledge base when `LG_EMBED_MODEL` names one, called through the same service as the chat model (`LG_PROVIDER`); None means there is no knowledge base."""
     name = os.environ.get("LG_EMBED_MODEL")
     if not name:
         return None
+    if os.environ.get("LG_PROVIDER", "openai") == "bedrock":
+        return _make_bedrock_embed(name)
     api_key = os.environ.get("DMXAPI_API_KEY")
     if not api_key:
         raise SystemExit("DMXAPI_API_KEY is not set")
