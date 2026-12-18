@@ -13,6 +13,7 @@ export default defineConfig({
       "/mcp": engine,
       "/knowledge": engine,
       "/oauth": engine,
+      "/transcribe": engine,
     },
   },
   test: { environment: "node", include: ["src/**/*.test.{ts,tsx}"] },

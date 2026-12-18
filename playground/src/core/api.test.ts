@@ -89,6 +89,19 @@ describe("Api", () => {
     expect(calls[0]).toMatchObject({ url: "/sessions/s1/compact", method: "POST" });
   });
 
+  it("sends a recording as it is, and reads what was said", async () => {
+    const { api, calls } = fakeFetch(() => json({ text: "你好。" }));
+    const wav = new Blob(["RIFF"], { type: "audio/wav" });
+    expect(await api.transcribe(wav)).toBe("你好。");
+    expect(calls[0]).toMatchObject({ url: "/transcribe", method: "POST", headers: { "X-User-Id": "alice", "Content-Type": "audio/wav" } });
+    expect(calls[0].body).toBe(wav);
+  });
+
+  it("turns a refused recording into an HttpError with the server's words", async () => {
+    const { api } = fakeFetch(() => json({ error: "could not transcribe the audio" }, 502));
+    await expect(api.transcribe(new Blob(["x"], { type: "audio/wav" }))).rejects.toMatchObject({ status: 502, message: "could not transcribe the audio" });
+  });
+
   it("reads a stored conversation as messages", async () => {
     const { api, calls } = fakeFetch(() => json({ messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] }], interrupted: true }));
     expect(await api.history("s1")).toMatchObject({ messages: [{ id: "u1" }], interrupted: true });

@@ -7,6 +7,7 @@ import { NO_HOST, reviewFor, type Host } from "../core/host.ts";
 import { addWork, canCompact, toTurns, type View, type Work } from "../core/transcript.ts";
 import type { chatLink } from "../core/transport.ts";
 import type { History, OutgoingAttachment } from "../core/types.ts";
+import type { Voice } from "../core/voice.ts";
 import { Composer } from "./Composer.tsx";
 import { Transcript, type Actions } from "./Transcript.tsx";
 
@@ -31,10 +32,12 @@ type Props = {
   onAuthorize: (server: string) => void;
   /** The host page that opened this window, when there is one. */
   host?: Host;
+  /** What the page can do with a microphone, for the Composer. */
+  voice?: Voice;
 };
 
 /** One open Session: `useChat` holds its messages and talks to the engine, and this shows them. It is made anew for every Session opened. */
-export function Conversation({ session, title, link, onStop, onRunning, onRunEnded, loadInterrupted, onCompact, onAuthorize, host = NO_HOST }: Props) {
+export function Conversation({ session, title, link, onStop, onRunning, onRunEnded, loadInterrupted, onCompact, onAuthorize, host = NO_HOST, voice }: Props) {
   const [work, setWork] = useState<Work>({});
   const [needsAuth, setNeedsAuth] = useState<string[]>([]);
   const [outcome, setOutcome] = useState<Pick<View, "end" | "error">>(session.history.interrupted ? { end: "interrupted" } : {});
@@ -218,7 +221,7 @@ export function Conversation({ session, title, link, onStop, onRunning, onRunEnd
           {notice} <button type="button" onClick={() => setNotice(null)}>关闭</button>
         </p>
       )}
-      <Composer running={running} onSend={send} onStop={() => void onStop()} onCompact={() => void compact()} canCompact={canCompact(messages) && !resumable} compacting={compacting} shortcuts={host.manifest.shortcuts} />
+      <Composer running={running} onSend={send} onStop={() => void onStop()} onCompact={() => void compact()} canCompact={canCompact(messages) && !resumable} compacting={compacting} shortcuts={host.manifest.shortcuts} voice={voice} />
     </>
   );
 }

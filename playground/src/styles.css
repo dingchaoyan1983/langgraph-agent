@@ -545,6 +545,10 @@ details[open] > summary .trace-chevron { transform: rotate(90deg); }
 
 .composer-bar { display: flex; align-items: center; justify-content: space-between; }
 .composer-button { display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0; }
+.composer-tools { display: flex; gap: 4px; }
+.composer-button.recording { border-color: var(--danger); background: var(--danger); color: #fff; }
+.composer .spin { animation: composer-spin 1s linear infinite; }
+@keyframes composer-spin { to { transform: rotate(360deg); } }
 .composer :focus-visible:not(textarea) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .composer .chip { max-width: 100%; }
 .composer .chip button { display: inline-grid; place-items: center; padding: 3px; border: 0; }
