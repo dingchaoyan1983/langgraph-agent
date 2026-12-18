@@ -22,6 +22,15 @@ from .tools import kind_of_call
 TASK_STATUS = {TASK_STARTED: "running", TASK_TOOL_CALL: "running", TASK_FINISHED: "completed", TASK_FAILED: "failed", TASK_STOPPED: "stopped"}
 
 
+def reasoning_of(message: BaseMessage) -> str:
+    """The reasoning a message carries: OpenAI-compatible services put it in `additional_kwargs`, Bedrock Converse in `reasoning_content` blocks."""
+    if text := message.additional_kwargs.get("reasoning_content"):
+        return text
+    if isinstance(message.content, list):
+        return "".join(b["reasoning_content"].get("text", "") for b in message.content if isinstance(b, dict) and b.get("type") == "reasoning_content")
+    return ""
+
+
 class RunStream(StreamContext):
     """One Run's frames. Like the AI SDK's own loop, a step is one model call: its text and its tool calls, then the results.
 
@@ -46,7 +55,7 @@ class RunStream(StreamContext):
         if mode == "messages":
             message, meta = chunk
             if meta.get("langgraph_node") == "agent":
-                if reasoning := message.additional_kwargs.get("reasoning_content"):
+                if reasoning := reasoning_of(message):
                     await self.agent_step()
                     await self.write_reasoning(reasoning)
                 if message.text:
@@ -212,7 +221,7 @@ def history(messages: list[BaseMessage], *, session_id: str) -> list[dict]:
             reply["parts"].append({"type": "step-start"})
             if message.additional_kwargs.get("blocked"):
                 reply["parts"].append({"type": "data-topic-blocked", "data": {"text": message.text}})
-            if reasoning := message.additional_kwargs.get("reasoning_content"):
+            if reasoning := reasoning_of(message):
                 reply["parts"].append({"type": "reasoning", "text": reasoning, "state": "done"})
             if message.text:
                 reply["parts"].append({"type": "text", "text": message.text})

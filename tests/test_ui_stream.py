@@ -278,3 +278,23 @@ def test_a_summary_is_a_system_message_of_its_own_where_the_conversation_was_com
     assert [m["role"] for m in ui] == ["user", "assistant", "system", "user", "assistant"]
     assert ui[2] == {"id": summary.id, "role": "system", "parts": [{"type": "data-summary", "data": {"text": "S"}}]}
     assert ui[4]["parts"] == [{"type": "step-start"}, {"type": "text", "text": "ok"}]
+
+
+def converse_chunk(*blocks):
+    return ("messages", (AIMessageChunk(content=list(blocks)), {"langgraph_node": "agent"}))
+
+
+async def test_the_reasoning_blocks_of_a_converse_stream_are_shown_and_their_signature_is_not():
+    frames = await run(
+        converse_chunk({"type": "reasoning_content", "reasoning_content": {"text": "We "}, "index": 0}),
+        converse_chunk({"type": "reasoning_content", "reasoning_content": {"signature": "SIG"}, "index": 0}),
+        converse_chunk({"type": "text", "text": "ok", "index": 1}),
+    )
+    assert "".join(f["delta"] for f in frames if f["type"] == "reasoning-delta") == "We "
+    assert "".join(f["delta"] for f in frames if f["type"] == "text-delta") == "ok"
+
+
+def test_the_stored_reasoning_blocks_of_a_converse_message_are_a_part():
+    blocks = [{"type": "reasoning_content", "reasoning_content": {"text": "because", "signature": "SIG"}}, {"type": "text", "text": "answer"}]
+    [_, reply] = history([HumanMessage("hi", id="u1"), AIMessage(blocks, id="m2")], session_id="s1")
+    assert reply["parts"] == [{"type": "step-start"}, {"type": "reasoning", "text": "because", "state": "done"}, {"type": "text", "text": "answer"}]
