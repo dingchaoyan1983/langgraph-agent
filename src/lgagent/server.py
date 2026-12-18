@@ -410,6 +410,8 @@ def create_app(engine_factory, transcribe=None) -> FastAPI:
     async def knowledge_delete(request: Request, user_id: str) -> Response:
         await engine_for(request).knowledge_delete(user_id, request.path_params["document_id"])
         return Response(status_code=204)
+
+    @_guarded
     async def transcribe_audio(request: Request, user_id: str) -> Response:
         if transcribe is None:
             return _error(404, "voice input is not configured")

@@ -19,6 +19,7 @@ dependencies = [
     "llama-index-readers-file>=0.8",
     "docx2txt>=0.9",
     "langchain-aws>=1.10.4",
+    "boto3>=1.44.9",
 ]
 
 [project.scripts]

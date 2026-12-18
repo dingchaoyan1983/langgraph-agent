@@ -4,6 +4,7 @@
 - 背景：`LG_PROVIDER=bedrock` 时，语音输入（`src/lgagent/stt.py`，见 `docs/adr/0006-voice-input-transcribes-through-a-chat-model.md`）要把录音交给一个 Bedrock 里的模型转写。试过 Mistral Voxtral，效果不好；本文回答"还有没有别的 Bedrock 模型"，以及"改用 Amazon Transcribe 怎么开启、怎么接进代码"。
 - 项目状态：`boto3`/`botocore` 1.45.3、`langchain-aws` 1.10.4（`pyproject.toml` 只声明了 `langchain-aws>=1.10.4`，`boto3` 是它的传递依赖）。前端已把录音转成 16 kHz 单声道 WAV，最长 60 秒（`playground/src/core/voice.ts`：`RATE = 16000`、`MAX_SECONDS = 60`）；后端 `POST /transcribe` 读入整段 WAV 后调用 `transcribe(wav) -> str`（`server.py:384-388`）。
 - 标注约定：**已验证（本地）** = 我在本机用 boto3 的本地服务模型或 `Stubber` 验证过，没有调用任何 AWS 接口；**推断** = 由来源和代码推出，不是原文；**未核实** = 没查到一手来源。本文不含代码改动，第 4 节的代码是示意，**整体未运行**。
+- 后续：已按本文接入，见 `.scratch/voice-input/plans/02-amazon-transcribe.md`；2026-12-18 的真实调用见下文“试验结果”。本文写作时只做调研，没有改动项目代码；第 4 节的选择方式已被取代，以实际实现为准：由 `LG_STT_PROVIDER` 决定，没设时 `LG_PROVIDER=bedrock` 用 Transcribe；`LG_PROVIDER=bedrock` 时显式选 `model` 会启动报错；`LG_STT_MODEL` 只在 `model` 方式下使用；区域依次取 `LG_STT_REGION`、`AWS_REGION`、boto3 自己的查找。
 
 ## 结论摘要
 
@@ -140,6 +141,21 @@ def _make_transcribe_transcriber():
 | 认证 | 可用 Bedrock API Key | **只能用 IAM 凭证** | 同左（**推断**，未查流式的认证方式） |
 | 前端改动 | 无 | 无 | 要改成边录边传 |
 | 适合 | — | 现在的"录完再转写" | 以后要"边说边出字"才考虑 |
+
+## 试验结果（2026-12-18）
+
+用 `.env` 里的 profile（SSO 角色，`ap-southeast-2`）对两段 Windows 合成的中文语音（Microsoft Huihui，16 kHz 单声道 WAV）真实调用 `TranscribeAudio(Language="zh-CN")`。这是干净的合成语音，真人麦克风录音（噪声、口音、专业词）的准确率没有测。
+
+| 录音 | 时长 | 耗时 | 返回 |
+|---|---|---|---|
+| 日常句子带数字 | 9.2 秒 | 3.2 秒 | `今天下午 3点 开会， 请 帮 我查 一下 上个月 的 销售 报表， 一共 是 1,234元。` |
+| 带英文术语 | 6.5 秒 | 1.5 秒 | `请用 Python 写 一个 函数， 把 知识库 里 的 文档 上 传到 服务器。` |
+
+- 角色有 `transcribe:TranscribeAudio`，悉尼区可用；内容识别全对，包括英文词 `Python`。
+- **中文词之间会被插入空格**，要在后端清理。规则：空格一侧是中文字符或中文标点、且两侧都不是英文字母，就删掉。
+- **数字被写成阿拉伯数字**（“三点”→“3点”，“一千二百三十四元”→“1,234元”），智能格式化无法关闭。
+- 定价页（`https://aws.amazon.com/transcribe/pricing/`）：按秒计费，无最低计费；账号第一次调用起每月前 60 分钟免费、共 12 个月，跨区域合并计算；价格随区域和用量分阶梯，同步 API 的价格表在页面里没有渲染出来，$0.0070/分钟来自 AWS 博客，悉尼区价格未核实。
+- 没有验证：真人录音的准确率、纯静音或纯噪声的返回、60 秒录音的耗时。
 
 ## 来源列表
 

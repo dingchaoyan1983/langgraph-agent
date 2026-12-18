@@ -1,6 +1,8 @@
 import asyncio
 from collections.abc import Callable
 
+import boto3
+from botocore.stub import Stubber
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -121,3 +123,14 @@ class KeywordEmbedding(BaseEmbedding):
         if self.delay:
             await asyncio.sleep(self.delay)
         return [self._vector(t) for t in texts]
+
+
+def transcribe_client():
+    """A boto3 `transcribe` client that never leaves the process, and the `Stubber` that answers its calls."""
+    client = boto3.client("transcribe", region_name="us-east-1", aws_access_key_id="k", aws_secret_access_key="s")
+    return client, Stubber(client)
+
+
+def transcript(text):
+    """The reply of `TranscribeAudio` with just this transcript."""
+    return {"TranscriptResponse": {"Results": {"Transcript": text, "Items": []}}}

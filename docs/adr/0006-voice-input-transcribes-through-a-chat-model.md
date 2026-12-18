@@ -1,5 +1,7 @@
 # 语音输入用对话模型转写（`/chat/completions` + `input_audio`），不走 `/audio/transcriptions`
 
+> 后续决定：`LG_PROVIDER=bedrock` 时，语音输入改默认用 Amazon Transcribe 的同步 API（`LG_STT_PROVIDER=transcribe`），因为 Bedrock 上能收音频的对话模型只有 Voxtral（试用效果不好），Nova Sonic 又不支持中文；对话模型转写仍保留，`LG_PROVIDER=openai` 时的行为不变。见 `docs/research/amazon-transcribe-voice-input.md`。本文保持当时的原貌。
+
 语音输入需要把一段短录音转成文字。后端新增 `POST /transcribe`，由一个可换的转写函数（`stt.make_transcriber`）调用 `qwen3.8-omni-flash`：它是全模态对话模型，没有专用转写接口，所以走 `{LG_BASE_URL}/chat/completions`，音频放进 `input_audio` 内容块，再配一句只许逐字转写的提示词。模型名由 `LG_STT_MODEL` 配置。前端只负责录音和回填输入框，音频不进附件通道（见 `CONTEXT.md` 的“语音输入”）。
 
 ## Considered Options

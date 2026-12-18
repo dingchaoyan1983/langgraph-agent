@@ -1,6 +1,6 @@
 import pytest
 
-from fakes import FakeModel, ai
+from fakes import FakeModel, ai, transcribe_client, transcript
 from http_helpers import serving
 from lgagent.stt import make_transcriber
 
@@ -63,3 +63,13 @@ async def test_without_a_transcriber_there_is_nothing_to_call(db):
         missing = await http.post("/transcribe", content=WAV)
         assert missing.status_code == 404
         assert missing.json() == {"error": "voice input is not configured"}
+
+
+async def test_a_recording_is_transcribed_by_amazon_transcribe(db, monkeypatch):
+    monkeypatch.delenv("LG_STT_LANGUAGE", raising=False)
+    client, stubber = transcribe_client()
+    stubber.add_response("transcribe_audio", transcript("你好 世界。"))
+    with stubber:
+        async with serving(db, CHAT, transcribe=make_transcriber(client=client)) as (http, _):
+            said = await http.post("/transcribe", content=WAV, headers={"Content-Type": "audio/wav"})
+    assert (said.status_code, said.json()) == (200, {"text": "你好世界。"})

@@ -28,7 +28,10 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 | `LG_MODEL_TIMEOUT` | `60` | 单次模型请求超时，单位为秒。 |
 | `LG_GUARD_MODEL` | 同 `LG_MODEL` | 话题检查模型；有图片附件时需要支持图片输入。 |
 | `LG_EMBED_MODEL` | 无 | 知识库的 embedding 模型名，没有默认值；不设则没有知识库，见[知识库](#知识库)。`LG_PROVIDER=openai` 时是 `LG_BASE_URL` 服务上的模型（如 `qwen3.7-text-embedding`），经 `DMXAPI_API_KEY` 调用；`bedrock` 时是 Bedrock 嵌入模型 ID（如 `amazon.titan-embed-text-v2:0`），区域与凭证同对话模型，不需要 `DMXAPI_API_KEY`。 |
-| `LG_STT_MODEL` | `qwen3.8-omni-flash` | 语音输入的转写模型；走 `LG_BASE_URL` 的 `/chat/completions`，要能接收 `input_audio`。 |
+| `LG_STT_PROVIDER` | 跟随 `LG_PROVIDER` | 语音输入怎么转写：`model`（对话模型，走 `LG_BASE_URL` 的 `/chat/completions`）或 `transcribe`（Amazon Transcribe 同步 API）。没设时 `LG_PROVIDER=bedrock` 用 `transcribe`，否则用 `model`；`LG_PROVIDER=bedrock` 时不能选 `model`，启动会报错。 |
+| `LG_STT_MODEL` | `qwen3.8-omni-flash` | 仅 `model`：转写用的对话模型；走 `LG_BASE_URL` 的 `/chat/completions`，要能接收 `input_audio`。 |
+| `LG_STT_LANGUAGE` | `zh-CN` | 仅 `transcribe`：说话的语言，取值 `en`、`es`、`fr`、`it`、`de`、`ja`、`pt`、`ko`、`zh-CN`、`zh-TW`、`zh-HK`（不是 `zh`），写错启动会报错。 |
+| `LG_STT_REGION` | 同 `AWS_REGION` | 仅 `transcribe`：Transcribe 的区域，没设时依次用 `AWS_REGION`、boto3 的 `AWS_DEFAULT_REGION`、AWS profile 里的区域，都没有则启动报 `NoRegionError`。它的同步 API 只在部分区域有（见下文“使用 Amazon Bedrock”），Bedrock 所在区域没有时用它另指。 |
 | `LG_ROOT` | `./agent-data` | CLI 和 HTTP 服务读取配置、Skill 和用户工作区的数据目录。SQLite 仍使用当前工作目录下的 `sessions.db`。 |
 | `LG_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8765/callback` | 终端交互模式的 MCP OAuth 回调地址；HTTP 服务不用它。 |
 | `LG_PUBLIC_URL` | `http://127.0.0.1:<后端端口>` | 浏览器能访问的 HTTP 服务地址；MCP OAuth 回调为 `{地址}/oauth/callback`。`--public-url` 优先。 |
@@ -66,6 +69,8 @@ LG_MODEL_TIMEOUT=1200                # 长思考时调大，默认 60 秒
 | IAM 凭证链 | 标准 `AWS_ACCESS_KEY_ID` 等变量，或部署在 AWS 上时用实例/容器的 IAM 角色 | 服务端部署推荐。 |
 
 调用身份至少要有 `bedrock:InvokeModel` 和 `bedrock:InvokeModelWithResponseStream`，且账号已开通所选模型。
+
+**语音输入**：`LG_PROVIDER=bedrock` 时默认用 Amazon Transcribe 的同步 API（`TranscribeAudio`：一次请求带整段音频、一次响应拿回文字，音频不落盘）。它只支持 IAM 签名，**不能用 Bedrock API Key**（`AWS_BEARER_TOKEN_BEDROCK`），要另备 IAM 凭证（profile、环境变量密钥或角色）；调用身份要有 `transcribe:TranscribeAudio`。区域要在同步 API 的支持列表里：us-east-1、us-east-2、us-west-2、ap-south-1、ap-northeast-1、ap-northeast-2、ap-southeast-1、ap-southeast-2、ca-central-1、eu-central-1、eu-west-1、eu-west-2、sa-east-1，没有中国区。按转写的秒数计费（AWS 博客写 $0.0070/分钟，悉尼区的价格没有核实），账号第一次调用起每月前 60 分钟免费、共 12 个月。中文词之间会被 Transcribe 插入空格，后端已去掉（只对中文处理，日文和韩文的结果不动）；数字会写成阿拉伯数字（“三点”变成“3点”），这是 Transcribe 固定的行为，无法关闭。
 
 **公司网络（TLS 拦截）**：出现 `CERTIFICATE_VERIFY_FAILED ... self-signed certificate in certificate chain` 时，说明网关（如 Netskope）重签了证书，而 boto3 不读 Windows 证书库。把网关的根证书导出成 PEM，在 `.env` 里设 `AWS_CA_BUNDLE=<PEM 路径>`（Windows 路径用正斜杠），或在 `~/.aws/config` 的 profile 里写 `ca_bundle = <PEM 路径>`。它会替换 boto3 的默认信任库，不要用关闭证书验证的办法绕过。
 
