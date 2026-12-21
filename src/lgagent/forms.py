@@ -18,7 +18,9 @@ class FormField(BaseModel):
     custom: bool = Field(
         default=False,
         description="Set true to also show a free text box next to the options, so the user can type their own answer. "
-        "Without it the user can only pick one of the options; never write an option like 'other, I will type below'.",
+        "Required whenever the label invites typing (an ID, a name, a keyword) while the options are only suggestions; "
+        "without it the user can only pick one of the options, and a label that says 'type' misleads them. "
+        "Never write an option like 'other, I will type below'.",
     )
     required: bool = Field(
         default=True,
