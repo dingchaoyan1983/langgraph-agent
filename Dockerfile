@@ -1,8 +1,9 @@
-FROM python:3.12-slim
+# Docker Hub's official images via AWS ECR Public: some registry mirrors do not carry them.
+FROM public.ecr.aws/docker/library/python:3.12-slim
 
 # Node for stdio MCP servers (npx) and commands the agent runs in its workspace.
-COPY --from=node:22-slim /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:22-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=public.ecr.aws/docker/library/node:22-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=public.ecr.aws/docker/library/node:22-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
