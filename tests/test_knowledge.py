@@ -54,6 +54,14 @@ async def test_a_document_is_indexed_in_the_background_and_then_found(kb, tmp_pa
     assert "apple pie is sweet" in found
 
 
+async def test_a_search_returns_the_whole_chunk_not_its_first_500_characters(kb):
+    table = "\n".join(f"apple row {i:02d} 762-0232 79 79 2 79 79 100% N/A N/A" for i in range(12)) + "\nlast apple row 5604-129R"
+    assert len(table) > 500
+    doc = await kb.add(USER, "table.txt", table.encode())
+    await settled(kb, doc.id)
+    assert "5604-129R" in await kb.search(USER, "apple")
+
+
 async def test_a_search_with_no_documents_says_so(kb):
     assert await kb.search(USER, "apple") == NO_DOCUMENTS
 

@@ -27,7 +27,6 @@ CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
 EMBED_BATCH = 10
 TOP_K = 5
-EXCERPT_CHARS = 500
 NO_DOCUMENTS = "The knowledge base has no documents."
 NO_HITS = "No relevant passages found in the knowledge base."
 TOOL_DESCRIPTION = (
@@ -261,7 +260,7 @@ class Knowledge:
         if not hits:
             return NO_HITS
         return "\n\n".join(
-            f"[{n}] {hit.node.metadata.get('file_name', 'unknown')} (similarity {hit.score or 0:.2f})\n{hit.node.get_content()[:EXCERPT_CHARS]}"
+            f"[{n}] {hit.node.metadata.get('file_name', 'unknown')} (similarity {hit.score or 0:.2f})\n{hit.node.get_content()}"
             for n, hit in enumerate(hits, 1)
         )
 
