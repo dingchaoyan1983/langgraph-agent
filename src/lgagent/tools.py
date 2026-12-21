@@ -6,10 +6,11 @@ from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
 
 from .forms import FormField
+from .plan import update_plan
 from .review import propose_content
 
 
-TOOLS = [propose_content]
+TOOLS = [propose_content, update_plan]
 TOOL_TIMEOUT = 120.0
 
 

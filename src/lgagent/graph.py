@@ -35,7 +35,10 @@ class State(MessagesState):
 
 AGENT_PROMPT = (
     "You are a helpful assistant. Reply in the language the user writes in.\n"
-    "Use AskForm to ask the user for information only they can provide.\n"
+    "Use AskForm to ask the user for information only they can provide. "
+    "If an answer needs typed input (e.g. a keyword), set custom=true on that field or add a separate field with no options; "
+    "never tell the user to type in an option label.\n"
+    "For a complex task with several steps, write the steps with UpdatePlan and keep it current as you work; do not use it for simple questions.\n"
     "Use Task to delegate self-contained work to a subagent; call Task several times in one step to run subagents in parallel. "
     "A subagent cannot see this conversation, so put everything it needs in its prompt.\n"
     "In one step, either ask the user or delegate tasks, never both."

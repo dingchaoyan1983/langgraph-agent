@@ -45,3 +45,11 @@ def test_schema_tells_the_model_how_to_offer_a_free_text_box():
     custom = AskForm.model_json_schema()['$defs']['FormField']['properties']['custom']
     assert 'free text' in custom['description']
 
+
+
+def test_a_blank_option_is_rejected_so_the_model_must_use_a_field_without_options_for_typing():
+    from lgagent.tools import AskForm
+
+    args = {"fields": [{"key": "keyword", "type": "string", "label": "keyword", "options": [{"value": ""}]}]}
+    with pytest.raises(ValueError):
+        AskForm.model_validate(args)

@@ -4,14 +4,17 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 
 
 class FormOption(BaseModel):
-    value: str
+    value: str = Field(min_length=1, pattern=r"\S", description="Text of a choice the user picks; never blank")
 
 
 class FormField(BaseModel):
     key: str
     type: Literal["string", "number", "integer", "boolean", "multiselect"]
     label: str = ""
-    options: list[FormOption] = Field(default_factory=list)
+    options: list[FormOption] = Field(
+        default_factory=list,
+        description="Choices to pick from. A string field with no options is a free text box, so use that to let the user type something.",
+    )
     custom: bool = Field(
         default=False,
         description="Set true to also show a free text box next to the options, so the user can type their own answer. "

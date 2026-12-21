@@ -63,3 +63,14 @@ it("shows nothing for a proposal still running, and nothing for another tool", (
   rerender(<Transcript turns={[proposal("done", undefined, "Skill")]} running={false} actions={{ ...actions, reviewFor }} />);
   expect(queryByText("output = input")).toBeNull();
 });
+
+it("shows the plan as a checklist with each step's state", () => {
+  const steps = [
+    { content: "read code", status: "completed" },
+    { content: "write fix", status: "in_progress" },
+    { content: "run tests", status: "pending" },
+  ];
+  const { container } = render(<Transcript turns={[proposal("done", { steps }, "UpdatePlan")]} running={false} actions={actions} />);
+  const status = [...container.querySelectorAll("li")].map((li) => [li.textContent, li.getAttribute("data-status")]);
+  expect(status).toEqual([["☑ read code", "completed"], ["▶ write fix", "in_progress"], ["☐ run tests", "pending"]]);
+});

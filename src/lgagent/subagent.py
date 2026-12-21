@@ -6,6 +6,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import tools_condition
 
+from .plan import PLAN_TOOL
 from .tools import call_tool, with_kinds
 
 SUBAGENT_PROMPT = (
@@ -20,7 +21,7 @@ def subagent_thread(session_id: str, subagent_id: str) -> str:
 
 def build_subagent(model: BaseChatModel, checkpointer, *, tool_timeout: float):
     async def subagent(state: MessagesState, config: RunnableConfig):
-        bound = model.bind_tools(config["configurable"]["toolset"].tools)
+        bound = model.bind_tools([t for t in config["configurable"]["toolset"].tools if t.name != PLAN_TOOL])
         reply = await bound.ainvoke([SystemMessage(SUBAGENT_PROMPT), *state["messages"]])
         return {"messages": [with_kinds(reply, config["configurable"]["toolset"], subagent=True)]}
 

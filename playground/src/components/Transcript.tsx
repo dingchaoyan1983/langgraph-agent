@@ -92,6 +92,7 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
   const showArgs = call.kind !== "subagent" && !call.form;
   const argsText = useMemo(() => (open && showArgs ? JSON.stringify(call.args, null, 2) : ""), [open, showArgs, call.args]);
   const { content_type: type, content } = call.args;
+  const steps = call.name === "UpdatePlan" && Array.isArray(call.args.steps) ? (call.args.steps as { content: string; status: string }[]) : null;
   return (
     <>
       <details className={`call ${call.kind}`} open={open} onToggle={(e) => toggled(e.currentTarget)}>
@@ -117,6 +118,15 @@ function ToolCard({ call, actions }: { call: ToolCall; actions: Actions | null }
           </>
         )}
       </details>
+      {steps && (
+        <ul className="plan">
+          {steps.map((s, i) => (
+            <li key={i} data-status={s.status}>
+              {s.status === "completed" ? "☑" : s.status === "in_progress" ? "▶" : "☐"} {s.content}
+            </li>
+          ))}
+        </ul>
+      )}
       {actions && call.name === REVIEW_TOOL && call.status === "done" && typeof type === "string" && typeof content === "string" && (
         <ReviewCard contentType={type} content={content} review={actions.reviewFor(type)} onApply={actions.onApply} />
       )}
