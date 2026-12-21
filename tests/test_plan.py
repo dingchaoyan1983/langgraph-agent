@@ -3,7 +3,8 @@ from langchain_core.messages import ToolMessage
 
 from fakes import FakeModel, ai, calls, is_subagent
 from lgagent.engine import Engine
-from lgagent.plan import UPDATED
+from lgagent.graph import AGENT_PROMPT
+from lgagent.plan import UPDATED, update_plan
 from lgagent.tools import TOOLS, Toolset, call_tool
 
 
@@ -46,4 +47,15 @@ async def test_a_subagent_is_not_offered_the_plan_tool(db):
     assert "UpdatePlan" in offered[0]
     assert any("UpdatePlan" not in b and "Task" not in b for b in offered)
     assert not any("UpdatePlan" in b and "Task" not in b for b in offered)
+
+
+def test_the_prompt_asks_for_a_plan_on_every_multi_step_task():
+    assert "UpdatePlan" in AGENT_PROMPT
+    assert "any task with more than one step" in AGENT_PROMPT
+    assert "mark each step completed as soon as it is done" in AGENT_PROMPT
+
+
+def test_the_plan_tool_does_not_tell_the_model_to_skip_it():
+    assert "more than one step" in update_plan.description
+    assert "Skip" not in update_plan.description
 
