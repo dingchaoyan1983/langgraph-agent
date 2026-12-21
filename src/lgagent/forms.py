@@ -20,6 +20,10 @@ class FormField(BaseModel):
         description="Set true to also show a free text box next to the options, so the user can type their own answer. "
         "Without it the user can only pick one of the options; never write an option like 'other, I will type below'.",
     )
+    required: bool = Field(
+        default=True,
+        description="Set false for a question the user may skip, e.g. an optional filter. A skipped field is left out of the answer.",
+    )
 
 
 class InvalidAnswer(ValueError):
@@ -46,9 +50,9 @@ def _value_type(field: FormField):
 
 
 def validate_answer(fields: list[FormField], answer: object) -> dict:
-    shape = {f.key: (_value_type(f), ...) for f in fields}
+    shape = {f.key: (_value_type(f), ...) if f.required else (_value_type(f) | None, None) for f in fields}
     model = create_model("Answer", __config__=ConfigDict(extra="forbid"), **shape)
     try:
-        return model.model_validate(answer).model_dump()
+        return model.model_validate(answer).model_dump(exclude_none=True)
     except ValidationError as err:
         raise InvalidAnswer(str(err)) from err

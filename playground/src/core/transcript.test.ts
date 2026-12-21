@@ -57,7 +57,7 @@ describe("toTurns", () => {
       (part) => (lastTurn([user("go"), reply(part)]).blocks[0] as any).call.form,
     );
     expect(states.map((s) => s.state)).toEqual(["pending", "answered", "cancelled"]);
-    expect(states[0].fields).toEqual([{ key: "city", type: "string", label: "", options: [], custom: false }]);
+    expect(states[0].fields).toEqual([{ key: "city", type: "string", label: "", options: [], custom: false, required: true }]);
   });
 
   it("takes a Subagent's progress from the last snapshot of it, and its work from the live frames", () => {

@@ -5,7 +5,7 @@ import type { FormField } from "../core/types.ts";
 function Field({ formId, field, value, onChange }: { formId: string; field: FormField; value: unknown; onChange: (v: unknown) => void }) {
   const [own, setOwn] = useState("");
   const name = `${formId}-${field.key}`;
-  const head = <div className="field-label">{field.label || field.key}</div>;
+  const head = <div className="field-label">{(field.label || field.key) + (field.required ? "" : "（可选）")}</div>;
 
   switch (field.type) {
     case "boolean":

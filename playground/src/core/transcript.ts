@@ -85,7 +85,7 @@ function callOf(part: ToolPart, tasks: Map<string, SubagentSnapshot>, work: Work
   if (done) call.result = typeof part.output === "string" ? part.output : JSON.stringify(part.output);
   if (failed) call.result = part.errorText;
   if (name === "AskForm") {
-    const fields = ((args.fields as Partial<FormField>[] | undefined) ?? []).map((f) => ({ key: "", type: "string" as const, label: "", options: [], custom: false, ...f }));
+    const fields = ((args.fields as Partial<FormField>[] | undefined) ?? []).map((f) => ({ key: "", type: "string" as const, label: "", options: [], custom: false, required: true, ...f }));
     call.form = { fields, state: done ? "answered" : failed ? "cancelled" : "pending" };
   }
   const task = tasks.get(part.toolCallId);

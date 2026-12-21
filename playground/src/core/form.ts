@@ -21,9 +21,12 @@ function valid(field: FormField, value: unknown): boolean {
   }
 }
 
+const filled = (value: unknown) => (typeof value === "string" ? value.trim() !== "" : Array.isArray(value) ? value.length > 0 : value !== undefined);
+
 /** The answer to a form, or what is wrong with the draft. The engine checks it again; this only saves a round trip. */
 export function buildAnswer(fields: FormField[], draft: Draft): BuildResult {
-  const problems = fields.filter((f) => !valid(f, draft[f.key])).map((f) => `请填写「${f.label || f.key}」`);
+  const asked = fields.filter((f) => f.required || filled(draft[f.key]));
+  const problems = asked.filter((f) => !valid(f, draft[f.key])).map((f) => `请填写「${f.label || f.key}」`);
   if (problems.length) return { ok: false, problems };
-  return { ok: true, answer: Object.fromEntries(fields.map((f) => [f.key, draft[f.key]])) };
+  return { ok: true, answer: Object.fromEntries(asked.map((f) => [f.key, draft[f.key]])) };
 }

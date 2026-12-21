@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildAnswer } from "./form.ts";
 import type { FormField } from "./types.ts";
 
-const field = (over: Partial<FormField> & Pick<FormField, "key" | "type">): FormField => ({ label: "", options: [], custom: false, ...over });
+const field = (over: Partial<FormField> & Pick<FormField, "key" | "type">): FormField => ({ label: "", options: [], custom: false, required: true, ...over });
 
 describe("buildAnswer", () => {
   it("builds an answer with a value of the right type for each field", () => {
@@ -36,6 +36,14 @@ describe("buildAnswer", () => {
     expect(buildAnswer([tags], { tags: [] }).ok).toBe(false);
     expect(buildAnswer([tags], { tags: ["z"] }).ok).toBe(false);
     expect(buildAnswer([tags], { tags: ["a", "b"] }).ok).toBe(true);
+  });
+
+  it("lets an optional field stay empty and leaves it out of the answer", () => {
+    const fields = [field({ key: "city", type: "string" }), field({ key: "keyword", type: "string", required: false }), field({ key: "tags", type: "multiselect", options: [{ value: "a" }], required: false })];
+    expect(buildAnswer(fields, { city: "Paris", keyword: "  ", tags: [] })).toEqual({ ok: true, answer: { city: "Paris" } });
+    expect(buildAnswer(fields, { city: "Paris", keyword: "x" })).toEqual({ ok: true, answer: { city: "Paris", keyword: "x" } });
+    expect(buildAnswer(fields, { keyword: "x" }).ok).toBe(false);
+    expect(buildAnswer([field({ key: "size", type: "string", options: [{ value: "S" }], required: false })], { size: "M" }).ok).toBe(false);
   });
 
   it("refuses numbers that are not finite", () => {

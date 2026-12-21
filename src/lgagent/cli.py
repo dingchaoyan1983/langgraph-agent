@@ -60,6 +60,8 @@ async def prompt_form(fields: list[FormField]) -> dict | None:
             if raw.strip() == "/cancel":
                 return None
             try:
+                if not raw.strip() and not field.required:
+                    break
                 answer[field.key] = parse_value(field, raw)
                 break
             except ValueError:

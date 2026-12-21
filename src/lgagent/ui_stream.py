@@ -63,7 +63,8 @@ class RunStream(StreamContext):
                     await self.write_text(message.text)
         elif mode == "updates":
             for node, update in chunk.items():
-                await self.update(node, update)
+                if node != "__metadata__":  # marks results replayed after a resume (e.g. a plan beside an answered form), already sent
+                    await self.update(node, update)
         elif mode == "custom":
             await self.event(chunk)
         elif mode == "history":

@@ -53,3 +53,13 @@ def test_a_blank_option_is_rejected_so_the_model_must_use_a_field_without_option
     args = {"fields": [{"key": "keyword", "type": "string", "label": "keyword", "options": [{"value": ""}]}]}
     with pytest.raises(ValueError):
         AskForm.model_validate(args)
+
+
+def test_an_optional_field_may_be_left_out_and_then_is_not_in_the_answer():
+    fields = [FormField(key="city", type="string"), FormField(key="keyword", type="string", required=False), FormField(key="size", type="string", options=[FormOption(value="S")], required=False)]
+    assert validate_answer(fields, {"city": "Paris"}) == {"city": "Paris"}
+    assert validate_answer(fields, {"city": "Paris", "keyword": "x", "size": None}) == {"city": "Paris", "keyword": "x"}
+    with pytest.raises(InvalidAnswer):
+        validate_answer(fields, {"keyword": "x"})
+    with pytest.raises(InvalidAnswer):
+        validate_answer(fields, {"city": "Paris", "size": "XL"})

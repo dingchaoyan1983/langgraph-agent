@@ -90,6 +90,13 @@ async def test_the_answer_to_a_form_goes_on_in_the_same_message():
     assert frames[0]["messageId"] == "a-1"
 
 
+async def test_a_result_replayed_after_a_form_is_answered_does_not_break_the_stream():
+    replay = ("updates", {"tools": {"messages": [ToolMessage("ok", tool_call_id="p1", name="UpdatePlan")]}, "__metadata__": {"cached": True}})
+    frames = await run(replay, update("ask_form", ToolMessage('{"city": "Paris"}', tool_call_id="f1", name="AskForm")))
+    assert frames[-1]["type"] == "finish"
+    assert "error" not in kinds(frames)
+
+
 async def test_a_follower_of_a_run_that_goes_on_is_first_told_what_its_reply_already_held():
     asking = AIMessage("I will ask", id="m2", tool_calls=[{"id": "f1", "name": "AskForm", "args": {"fields": []}, "type": "tool_call"}])
     stored = [HumanMessage("hi", id="u1"), asking]

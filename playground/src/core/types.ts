@@ -15,6 +15,7 @@ export type FormField = {
   label: string;
   options: FormOption[];
   custom: boolean;
+  required: boolean;
 };
 
 /** The stored conversation: the user's messages, each with the one message its Run made; `interrupted` says a Run left calls without a result. */
