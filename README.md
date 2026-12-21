@@ -232,6 +232,21 @@ agent-data/
 - **检索**：`KnowledgeSearch` 取最相似的 5 个片段，每个是 `[n] 文件名 (similarity 0.83)` 加最多 500 字的摘录；纯向量，不重排，不设相似度阈值。没有任何文档时（没上传过，或都删光了；只有 `pending`、`failed` 的文档也算没有）返回 `The knowledge base has no documents.`，有文档但没有命中时返回 `No relevant passages found in the knowledge base.`；检索出错是工具错误 `search failed: <异常类型>`，不会当作没有命中。主 Agent 和 Subagent 都有这个工具，种类是 `builtin`。
 - **限制**：删除文档不清除旧对话里已有的检索结果和引用；话题限制只检查用户消息，不检查检索内容；没有 OCR、重排、混合检索和结构化的来源链接；文档片段会发给 embedding 服务，命中片段会随工具消息发给回答模型；终端 CLI 能检索，但上传只有 HTTP 接口。
 
+## 用 Docker 运行
+
+```powershell
+cp .env.example .env     # 填好模型凭证；compose 的 env_file 不是 Bash，值里不要写 export
+docker compose up --build
+curl http://127.0.0.1:8000/health
+```
+
+- 只容器化后端，不含 playground 前端。镜像带 Python 3.12 和 Node（给 `npx` 启动的 stdio MCP 服务器用），不带 JDK。
+- 数据（`sessions.db`、`LG_ROOT` 下的配置、Skill、工作区、知识库）都在命名 volume `lgagent-data`，挂在容器内 `/data`；`docker compose down` 不会删它，`down -v` 会。
+- 凭证只通过环境变量传入，不进镜像。上云后可以不放 `.env`，改用实例角色。
+- 服务不做认证，只信任 `X-User-Id`，所以 compose 只把端口绑到 `127.0.0.1`。部署在内网，由 gateway 注入当前登录用户的 `X-User-Id`。
+- MCP OAuth 的回调是 `{LG_PUBLIC_URL}/oauth/callback`：上云后把 `LG_PUBLIC_URL` 设成 gateway 的对外地址，并让 gateway 放行 `/oauth/callback`（不带登录态也能访问）。
+- 容器以非 root 用户运行。用户之间在同一个容器里，隔离只靠每人一个工作区目录和命令的环境变量白名单，不是沙箱。
+
 ## HTTP 服务
 
 `uv run lgagent serve` 把 Engine 暴露成 HTTP，Run 的流是 [Vercel AI SDK 的 UIMessageStream](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol#ui-message-stream-protocol)（`src/lgagent/server.py`、`src/lgagent/ui_stream.py`），前端直接用 `useChat`。它**信任 `X-User-Id` 请求头，不做认证、不做 TLS**：默认只监听 `127.0.0.1`，对外提供时要放在会做认证的网关后面，由网关写入这个头。`user_id` 和 `session_id` 的字符规则同上，不合法得到 400。

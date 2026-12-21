@@ -1,0 +1,23 @@
+services:
+  api:
+    build: .
+    ports:
+      # Bound to loopback: the service trusts X-User-Id and does no authentication.
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # URL the browser reaches the service at; MCP OAuth callback is {url}/oauth/callback.
+      LG_PUBLIC_URL: ${LG_PUBLIC_URL:-http://127.0.0.1:8000}
+    volumes:
+      - lgagent-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  lgagent-data:
