@@ -44,12 +44,12 @@ async def test_a_name_with_spaces_and_chinese_is_kept(db, root):
         assert [d["name"] for d in await indexed(http)] == ["我的 文档.txt"]
 
 
-async def test_the_same_name_replaces_the_document(db, root):
+async def test_the_same_name_updates_the_document(db, root):
     async with knowledge(db, root) as (http, _):
         first = (await put(http, "a.txt", b"apple one")).json()
         await indexed(http)
         second = (await put(http, "a.txt", b"apple two")).json()
-        assert second["id"] != first["id"]
+        assert second["id"] == first["id"]
         assert [d["id"] for d in await indexed(http)] == [second["id"]]
 
 

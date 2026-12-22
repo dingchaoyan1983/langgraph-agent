@@ -3,7 +3,7 @@ import asyncio
 import aiosqlite
 import pytest
 
-from lgagent.documents import DocumentExists, DocumentStore
+from lgagent.documents import SCHEMA, DocumentExists, DocumentStore
 
 
 @pytest.fixture
@@ -63,6 +63,18 @@ async def test_delete_removes_the_row(store):
     await store.delete("d1")
     assert await store.documents("alice") == []
     await store.add("d2", "alice", "a.txt", 1)  # the name is free again
+
+
+async def test_a_table_from_before_the_index_format_changed_asks_for_its_ready_documents_to_be_indexed_again():
+    async with aiosqlite.connect(":memory:") as conn:
+        await conn.execute(SCHEMA.replace("    indexed INTEGER NOT NULL DEFAULT 0,\n", ""))
+        for doc_id, status in [("r", "ready"), ("f", "failed")]:
+            await conn.execute("INSERT INTO documents (id, user_id, name, size, status, created_at, updated_at) VALUES (?, 'alice', ?, 1, ?, 0, 0)", (doc_id, doc_id, status))
+        documents = DocumentStore(conn, asyncio.Lock())
+        await documents.setup()
+        await documents.setup()  # a second start changes nothing
+        got = {d.id: (d.status, d.error, d.indexed) for d in await documents.documents("alice")}
+    assert got == {"r": ("failed", "the index format changed, retry to index it again", 0), "f": ("failed", None, 0)}
 
 
 async def test_what_a_restart_interrupted_is_failed_and_what_is_done_stays(store):

@@ -107,7 +107,7 @@ LG_MODEL_TIMEOUT=1200                # 长思考时调大，默认 60 秒
 | `global/mcp.json`、`users/<user_id>/mcp.json` | 全局和个人的 MCP 服务配置，见[用户、Skill 与 MCP](#用户skill-与-mcp)。 |
 | `global/skills/<name>/SKILL.md`、`users/<user_id>/skills/<name>/SKILL.md` | 全局和个人的 Skill。 |
 | `users/<user_id>/workspace/` | 用户工作区，不是配置文件；同一用户的所有 Session 共用。 |
-| `users/<user_id>/knowledge/` | 用户知识库的原文件（`files/`）和向量索引（`index/`），不是配置文件；文档的状态在 `sessions.db` 的 `documents` 表。 |
+| `users/<user_id>/knowledge/` | 用户知识库的原文件（`files/`）和索引（`index-<嵌入模型的哈希>/`），不是配置文件；文档的状态在 `sessions.db` 的 `documents` 表。 |
 
 通过 Python 嵌入时，运行步数、超时和附件上限由 `Engine.open(...)` 参数配置，不是环境变量，见[引擎事件流](#引擎事件流约定)和[附件说明](#session-与附件)。
 
@@ -275,11 +275,11 @@ agent-data/
 
 - **启用**：设了 `LG_EMBED_MODEL` 才启用，并且要有数据目录（`serve` 和终端默认就有 `LG_ROOT=./agent-data`）；否则 `KnowledgeSearch` 不注册，下面的 `/knowledge` 接口返回 503。通过 Python 嵌入时用 `Engine.open(embed_model=, max_documents=100, max_document_bytes=20MB)`。
 - **嵌入模型**：`LG_PROVIDER=bedrock` 时，`LG_EMBED_MODEL` 填 Bedrock 嵌入模型 ID，经 `langchain-aws` 的 `BedrockEmbeddings` 调用；调用身份要有 `bedrock:InvokeModel`。已验证的只有 `amazon.titan-embed-text-v2:0`：真实调用确认输出 1024 维，中文文档入库和检索可用；上下文 8K 来自 Bedrock 模型卡，没有单独验证。Cohere Embed（如 `cohere.embed-multilingual-v3`）可以配置但没有验证：它们走 AWS Marketplace 订阅，v3 的上下文只有 512 token，而我们的片段是 512 token 再加文件名等元数据，可能超长。
-- **更换嵌入模型**：旧向量不再兼容，也不会被检测。先在界面里把所有文档逐个删除（删除不需要计算向量），再重新上传；只删磁盘文件会留下 `sessions.db` 的 `documents` 表里的旧记录。
-- **文档**：txt、md、pdf（要有文字层）、docx，按内容校验；单个最多 20MB，每个用户最多 100 份。名字去掉目录；同名上传替换旧文档（先取消旧的入库、删旧文件和片段，再入库新的）。扫描件和图片没有 OCR，入库时失败（`no text could be extracted from the document`）。
-- **入库**：上传立即返回，后台依次解析、切分（LlamaIndex `SentenceSplitter`，512 个 token、重叠 64）、embedding（每 10 个片段一批）、写索引。状态 `pending → indexing → ready / failed`；`indexing` 时 `stage` 是 `parsing`、`chunking`、`embedding`、`writing`，`progress` 是 embedding 已完成的片段数和总数；失败时 `error` 是原因，只有我们写的文字或 `indexing failed: <异常类型>`。只有 `ready` 的文档能被检索。进程重启时没完成的文档变成 `failed`（`interrupted by a restart`），用 retry 重新入库。
-- **存放**：原文件在 `users/<user_id>/knowledge/files/<文档 id>.<扩展名>`，向量索引（`SimpleVectorStore`）在 `users/<user_id>/knowledge/index/`，状态在 `sessions.db` 的 `documents` 表。每次检索都把索引读进内存，适合几百份文档以内。
-- **检索**：`KnowledgeSearch` 取最相似的 5 个片段，每个是 `[n] 文件名 (similarity 0.83)` 加最多 500 字的摘录；纯向量，不重排，不设相似度阈值。没有任何文档时（没上传过，或都删光了；只有 `pending`、`failed` 的文档也算没有）返回 `The knowledge base has no documents.`，有文档但没有命中时返回 `No relevant passages found in the knowledge base.`；检索出错是工具错误 `search failed: <异常类型>`，不会当作没有命中。主 Agent 和 Subagent 都有这个工具，种类是 `builtin`。
+- **更换嵌入模型**：每个模型用自己的索引目录。换了模型并重启后，旧文档检索不到，重新上传同名文件（内容没变也会重新计算）即可；旧模型的索引在下一次入库或删除时移除。
+- **文档**：txt、md、pdf（要有文字层）、docx，按内容校验；单个最多 20MB，每个用户最多 100 份。名字去掉目录；同名上传是更新这份文档（文档 id 不变；内容没变就直接是 `ready`，不重新计算向量）。扫描件和图片没有 OCR，入库时失败（`no text could be extracted from the document`）。
+- **入库**：上传立即返回，后台依次解析、切分（LlamaIndex `SentenceSplitter`，512 个 token、重叠 64）、embedding（每 10 个片段一批）、写索引（`IngestionPipeline`，`UPSERTS`）。状态 `pending → indexing → ready / failed`，说的是最新上传的内容；`indexing` 时 `stage` 是 `parsing`、`chunking`、`embedding`、`writing`，`progress` 是 embedding 已完成的片段数和总数；失败时 `error` 是原因，只有我们写的文字或 `indexing failed: <异常类型>`。更新还在入库或失败时，检索到的仍是更新前的内容。进程重启时没完成的文档变成 `failed`（`interrupted by a restart`），用 retry 重新入库。
+- **存放**：原文件在 `users/<user_id>/knowledge/files/<文档 id>.<扩展名>`，索引（LanceDB 向量表和记录内容哈希的 `docstore.json`）在 `users/<user_id>/knowledge/index-<嵌入模型的哈希>/`，状态在 `sessions.db` 的 `documents` 表。LanceDB 是嵌入式的，一个数据目录只能给一个进程用。从旧版本升级后，原来 `ready` 的文档变成 `failed`（`the index format changed, retry to index it again`），点重试即可。
+- **检索**：`KnowledgeSearch` 取最相似的 5 个片段，每个是 `[n] 文件名 (similarity 0.83)` 加整个片段；纯向量，不重排，不设相似度阈值。没有任何入库成功过的文档时（没上传过、都删光了，或只有还没成功过的文档）返回 `The knowledge base has no documents.`，有文档但没有命中时返回 `No relevant passages found in the knowledge base.`；检索出错是工具错误 `search failed: <异常类型>`，不会当作没有命中。主 Agent 和 Subagent 都有这个工具，种类是 `builtin`。
 - **限制**：删除文档不清除旧对话里已有的检索结果和引用；话题限制只检查用户消息，不检查检索内容；没有 OCR、重排、混合检索和结构化的来源链接；文档片段会发给 embedding 服务，命中片段会随工具消息发给回答模型；终端 CLI 能检索，但上传只有 HTTP 接口。
 
 ## 用 Docker 运行
@@ -325,7 +325,7 @@ curl http://127.0.0.1:8000/health
 | `POST /mcp/{name}/authorize/complete` `{"callback_url": "..."}` | 手工粘贴回调地址完成授权，204 |
 | `DELETE /mcp/{name}/authorize` | 取消进行中的授权，204 |
 | `GET /oauth/callback` | 浏览器授权后被重定向到这里，不带用户头 |
-| `PUT /knowledge/documents/{name}` | 上传文档，请求体是原始字节，201 返回文档 `{id, name, size, status, stage, progress: {done, total}, error, created_at, updated_at}`（`status` 为 `pending`）；同名替换旧文档。400 名字不合法、类型不支持、为空、内容与类型不符、超过每用户 100 份；413 超过上限；409 同名文档正被另一个请求替换；503 未启用（先于 413 判断） |
+| `PUT /knowledge/documents/{name}` | 上传文档，请求体是原始字节，201 返回文档 `{id, name, size, status, stage, progress: {done, total}, error, created_at, updated_at}`（`status` 为 `pending`）；同名更新这份文档（`id` 不变）。400 名字不合法、类型不支持、为空、内容与类型不符、超过每用户 100 份；413 超过上限；409 同名文档正被另一个请求替换；503 未启用（先于 413 判断） |
 | `GET /knowledge/documents` | `{"documents": [...]}`，新的在前；入库进度靠轮询它 |
 | `POST /knowledge/documents/{id}/retry` | 重新入库一份 `failed` 的文档，返回该文档；不是 `failed` 时 409 |
 | `DELETE /knowledge/documents/{id}` | 删除文档（原文件、索引片段、记录），正在入库的先取消，204；别人的或不存在的是 404 |

@@ -16,11 +16,12 @@ CREATE TABLE IF NOT EXISTS documents (
     error TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
+    indexed INTEGER NOT NULL DEFAULT 0,
     UNIQUE (user_id, name)
 )
 """
-COLUMNS = "id, user_id, name, size, status, stage, done, total, error, created_at, updated_at"
-UPDATABLE = {"status", "stage", "done", "total", "error"}
+COLUMNS = "id, user_id, name, size, status, stage, done, total, error, created_at, updated_at, indexed"
+UPDATABLE = {"size", "status", "stage", "done", "total", "error", "indexed"}
 
 
 class DocumentExists(Exception):
@@ -40,6 +41,7 @@ class Document:
     error: str | None
     created_at: float
     updated_at: float
+    indexed: int  # 1 once a version of it is searchable, whatever became of the latest one
 
     def as_dict(self) -> dict:
         return {
@@ -65,6 +67,13 @@ class DocumentStore:
     async def setup(self) -> None:
         async with self._lock:
             await self._conn.execute(SCHEMA)
+            cursor = await self._conn.execute("PRAGMA table_info(documents)")
+            if "indexed" not in {row[1] for row in await cursor.fetchall()}:
+                # The table is from before LanceDB: what it calls ready has its vectors in a format nothing reads now.
+                await self._conn.execute("ALTER TABLE documents ADD COLUMN indexed INTEGER NOT NULL DEFAULT 0")
+                await self._conn.execute(
+                    "UPDATE documents SET status = 'failed', stage = NULL, error = 'the index format changed, retry to index it again' WHERE status = 'ready'"
+                )
             await self._conn.commit()
 
     async def add(self, doc_id: str, user_id: str, name: str, size: int) -> Document:

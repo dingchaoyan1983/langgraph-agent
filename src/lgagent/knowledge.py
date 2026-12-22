@@ -1,28 +1,43 @@
 import asyncio
+import hashlib
 import logging
+import math
+import os
+import shutil
 import uuid
-from collections.abc import Callable
+import warnings
+from collections.abc import Callable, Coroutine
+from contextlib import suppress
+from datetime import timedelta
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool
 from llama_index.core import Document as SourceDocument
-from llama_index.core import StorageContext, VectorStoreIndex, load_index_from_storage
 from llama_index.core.base.embeddings.base import BaseEmbedding
+from llama_index.core.ingestion import DocstoreStrategy, IngestionPipeline
 from llama_index.core.node_parser import SentenceSplitter
-from llama_index.core.schema import BaseNode, MetadataMode
-from llama_index.core.vector_stores.simple import SimpleVectorStore
+from llama_index.core.schema import BaseNode, MetadataMode, TransformComponent
+from llama_index.core.storage.docstore import SimpleDocumentStore
+from llama_index.core.vector_stores.types import VectorStoreQuery
 from llama_index.readers.file import DocxReader, PDFReader
-from pydantic import BaseModel, Field
+from llama_index.vector_stores.lancedb import LanceDBVectorStore
+from llama_index.vector_stores.lancedb.base import TableNotFoundError
+from pydantic import BaseModel, Field, PrivateAttr
 
 from .attachments import MAX_NAME, clean_name
 from .documents import Document, DocumentExists, DocumentStore
 
 logger = logging.getLogger(__name__)
+# lancedb warns that other readers of old versions would fail; `_compact` is only called with the user's lock held.
+warnings.filterwarnings("ignore", message=r"optimize\(cleanup_older_than=0\)")
 
 EXTENSIONS = {".txt", ".md", ".pdf", ".docx"}
 KNOWLEDGE_DIR = "knowledge"
 FILES_DIR = "files"
-INDEX_DIR = "index"
+INDEX_PREFIX = "index"  # one folder per embedding model: vectors of two models cannot be compared
+DOCSTORE_FILE = "docstore.json"
+WRITING = "writing"  # stands for the hash of a document whose chunks are being replaced, and matches no content
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
 EMBED_BATCH = 10
@@ -95,6 +110,25 @@ def parse(path: Path) -> str:
     return text
 
 
+def _unit(vector: list[float]) -> list[float]:
+    """Scaled to length 1, so that the store's squared distance can be read back as cosine similarity."""
+    norm = math.sqrt(sum(x * x for x in vector)) or 1.0
+    return [x / norm for x in vector]
+
+
+class _Embedded(TransformComponent):
+    """Hands the pipeline that writes the chunks embedded beforehand, so that it waits for no service between removing a document's old chunks and adding the new ones."""
+
+    _nodes: list = PrivateAttr()
+
+    def __init__(self, nodes: list[BaseNode]):
+        super().__init__()
+        self._nodes = nodes
+
+    def __call__(self, nodes, **kwargs):
+        return self._nodes if nodes else []  # nothing to run means the pipeline found the document unchanged
+
+
 class KnowledgeQuery(BaseModel):
     query: str = Field(description="What to look for, as a question or as key terms")
 
@@ -102,7 +136,9 @@ class KnowledgeQuery(BaseModel):
 class Knowledge:
     """The knowledge bases of all users. Each user's files and index are under `folder_of(user_id)/knowledge`.
 
-    shortcut: the index is read from disk on every search and held in memory by `SimpleVectorStore`; fine for a few hundred documents, move to a real vector store beyond that.
+    Each user's index is a LanceDB table and a docstore with the hash of every document, both written by `IngestionPipeline`.
+
+    shortcut: LanceDB is embedded, so only one process may serve a data folder; move to a vector database server to run several.
     """
 
     def __init__(
@@ -124,6 +160,10 @@ class Knowledge:
         self._locks: dict[str, asyncio.Lock] = {}
         # One per user too, for checking the quota and putting a document in its place, which must not interleave.
         self._admin: dict[str, asyncio.Lock] = {}
+        self._commits: set[asyncio.Task] = set()  # changes that run to the end even when whoever asked for them is cancelled
+
+    def _admin_lock(self, user_id: str) -> asyncio.Lock:
+        return self._admin.setdefault(user_id, asyncio.Lock())
 
     def _lock(self, user_id: str) -> asyncio.Lock:
         return self._locks.setdefault(user_id, asyncio.Lock())
@@ -138,19 +178,104 @@ class Knowledge:
     def _file(folder: Path, doc_id: str, name: str) -> Path:
         return folder / FILES_DIR / f"{doc_id}{PurePosixPath(name).suffix.lower()}"
 
-    def _load(self, folder: Path) -> VectorStoreIndex | None:
-        index_dir = folder / INDEX_DIR
-        if not index_dir.exists():
-            return None
-        return load_index_from_storage(StorageContext.from_defaults(persist_dir=str(index_dir)), embed_model=self._embed_model)
+    def _index_dir(self, folder: Path) -> Path:
+        return folder / f"{INDEX_PREFIX}-{hashlib.sha1(self._embed_model.model_name.encode()).hexdigest()[:12]}"
 
-    def _fresh(self) -> VectorStoreIndex:
-        context = StorageContext.from_defaults(vector_store=SimpleVectorStore())
-        return VectorStoreIndex(nodes=[], storage_context=context, embed_model=self._embed_model)
+    def _drop_other_indexes(self, folder: Path) -> None:
+        """Indexes of other embedding models, and of the format before LanceDB, cannot be searched, and would keep the text of what is deleted or replaced."""
+        for path in folder.glob(f"{INDEX_PREFIX}*"):
+            if path != self._index_dir(folder):
+                shutil.rmtree(path, ignore_errors=True)
 
     @staticmethod
-    def _persist(index: VectorStoreIndex, folder: Path) -> None:
-        index.storage_context.persist(persist_dir=str(folder / INDEX_DIR))
+    def _docstore(index_dir: Path) -> SimpleDocumentStore:
+        path = index_dir / DOCSTORE_FILE
+        return SimpleDocumentStore.from_persist_path(str(path)) if path.exists() else SimpleDocumentStore()
+
+    @staticmethod
+    def _save(docstore: SimpleDocumentStore, index_dir: Path) -> None:
+        temporary = index_dir / f"{DOCSTORE_FILE}.tmp"
+        docstore.persist(str(temporary))
+        os.replace(temporary, index_dir / DOCSTORE_FILE)
+
+    def _stored_hash(self, folder: Path, doc_id: str) -> str | None:
+        return self._docstore(self._index_dir(folder)).get_document_hash(doc_id)
+
+    @staticmethod
+    def _vectors(index_dir: Path) -> LanceDBVectorStore:
+        # Made anew under the user's lock each time: an instance remembers that there was no table, and would overwrite one made since.
+        return LanceDBVectorStore(uri=str(index_dir), mode="create")
+
+    @staticmethod
+    def _delete_chunks(store: LanceDBVectorStore, doc_id: str) -> None:
+        with suppress(TableNotFoundError):
+            store.delete(doc_id)
+
+    @staticmethod
+    def _compact(store: LanceDBVectorStore) -> None:
+        """Drops old versions and rewrites every file with a deleted row in it: deleted text must not stay on disk. Nobody else reads while the user's lock is held."""
+        try:
+            store.table.optimize(
+                cleanup_older_than=timedelta(0), compaction_options={"materialize_deletions": True, "materialize_deletions_threshold": 0.0}
+            )
+        except TableNotFoundError:
+            pass
+        except Exception:
+            # What was asked for is written already, so it must not be reported as failed.
+            logger.warning("compacting an index failed, removed text stays on disk until the next write", exc_info=True)
+
+    def _write(self, folder: Path, source: SourceDocument, nodes: list[BaseNode]) -> None:
+        """Puts `nodes` in place of whatever chunks the document had. Blocking, and called with the user's lock held."""
+        index_dir = self._index_dir(folder)
+        self._drop_other_indexes(folder)
+        docstore, store = self._docstore(index_dir), self._vectors(index_dir)
+        try:
+            version = store.table.version
+        except TableNotFoundError:
+            version = None
+        else:
+            # Saved before the table is touched: cut off anywhere after this, no content passes for unchanged, and the next write removes what is there.
+            docstore.set_document_hash(source.id_, WRITING)
+            self._save(docstore, index_dir)
+        pipeline = IngestionPipeline(
+            transformations=[_Embedded(nodes)], docstore=docstore, vector_store=store, docstore_strategy=DocstoreStrategy.UPSERTS, disable_cache=True
+        )
+        try:
+            # shortcut: a process killed in here leaves a failed document with no content (between the pipeline's delete and add) or with the new one (before the save), until it is indexed again.
+            pipeline.run(documents=[source], store_doc_text=False)
+            self._save(docstore, index_dir)
+        except BaseException:
+            if version is None:
+                self._delete_chunks(store, source.id_)
+            else:
+                store.table.restore(version)
+            self._compact(store)
+            raise
+        self._compact(store)
+
+    def _erase(self, folder: Path, doc_id: str) -> None:
+        """Blocking, and called with the user's lock held."""
+        index_dir = self._index_dir(folder)
+        self._drop_other_indexes(folder)
+        if not index_dir.exists():
+            return
+        docstore, store = self._docstore(index_dir), self._vectors(index_dir)
+        docstore.delete_document(doc_id, raise_error=False)
+        self._save(docstore, index_dir)  # before the chunks go: a delete that fails half way must not leave their content passing for indexed
+        self._delete_chunks(store, doc_id)
+        self._compact(store)
+
+    def _query(self, folder: Path, vector: list[float]) -> list[tuple[BaseNode, float]]:
+        """The closest chunks with their cosine similarity. Blocking, and called with the user's lock held."""
+        index_dir = self._index_dir(folder)
+        if not index_dir.exists():
+            return []
+        try:
+            result = self._vectors(index_dir).query(VectorStoreQuery(query_embedding=vector, similarity_top_k=TOP_K))
+        except (TableNotFoundError, Warning):  # no table yet, or an emptied one
+            return []
+        # LanceDB answers exp(-squared distance), and between unit vectors the squared distance is 2 - 2 cos.
+        return [(node, 1 + math.log(score) / 2) for node, score in zip(result.nodes, result.similarities)]
 
     async def documents(self, user_id: str) -> list[Document]:
         return await self._store.documents(user_id)
@@ -162,55 +287,99 @@ class Knowledge:
         return doc
 
     async def add(self, user_id: str, name: str, data: bytes) -> Document:
+        """A new document, or, for a name the user has already, new content for that one."""
+        return await self._to_the_end(self._add(user_id, name, data))  # given up half way, it would leave a document nothing is indexing
+
+    async def _add(self, user_id: str, name: str, data: bytes) -> Document:
         clean = check(name, data, self._max_document_bytes)
         folder = self._folder(user_id)
-        doc_id = uuid.uuid4().hex
-        path = self._file(folder, doc_id, clean)
-        async with self._admin.setdefault(user_id, asyncio.Lock()):
+        async with self._admin_lock(user_id):
             old = await self._store.find(user_id, clean)
             if old is None and await self._store.count(user_id) >= self._max_documents:
                 raise InvalidDocument(f"a knowledge base holds at most {self._max_documents} documents")
-            if old is not None:
-                await self._remove(user_id, old)
+            doc_id = old.id if old else uuid.uuid4().hex
+            path = self._file(folder, doc_id, clean)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+            temporary = path.with_name(f"{path.name}.tmp")
             try:
-                doc = await self._store.add(doc_id, user_id, clean, len(data))
-            except DocumentExists:
-                path.unlink(missing_ok=True)
-                raise
-        self._start(doc)
+                temporary.write_bytes(data)
+                if old:
+                    await self._stop(doc_id)  # it may be reading the file
+                try:
+                    os.replace(temporary, path)
+                except OSError:
+                    if old:
+                        await self._store.update(doc_id, status="failed", stage=None, error="the file could not be saved, upload it again")
+                    raise
+            finally:
+                temporary.unlink(missing_ok=True)
+            if old:
+                await self._store.update(doc_id, size=len(data), status="pending", stage=None, done=0, total=0, error=None)
+                doc = await self._get(user_id, doc_id)
+            else:
+                try:
+                    doc = await self._store.add(doc_id, user_id, clean, len(data))
+                except DocumentExists:
+                    path.unlink(missing_ok=True)
+                    raise
+            self._start(doc)
         return doc
 
     def _start(self, doc: Document) -> None:
         task = asyncio.create_task(self._ingest(doc))
         self._tasks[doc.id] = task
-        task.add_done_callback(lambda _: self._tasks.pop(doc.id, None))
+        # An update reuses the id, so a finished task must only remove itself.
+        task.add_done_callback(lambda done: self._tasks.get(doc.id) is done and self._tasks.pop(doc.id))
+
+    async def _stop(self, doc_id: str) -> None:
+        task = self._tasks.get(doc_id)
+        if task:
+            self._cancel(task)
+            await asyncio.gather(task, return_exceptions=True)
 
     @staticmethod
-    def _split(doc: Document, text: str) -> list[BaseNode]:
-        source = SourceDocument(text=text, doc_id=doc.id, metadata={"file_name": doc.name})
-        return SentenceSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP).get_nodes_from_documents([source])
+    def _cancel(task: asyncio.Task) -> None:
+        if not task.cancelling():  # a second cancel would cut short the wait for the parsing thread
+            task.cancel()
+
+    @staticmethod
+    def _split(source: SourceDocument) -> list[BaseNode]:
+        pipeline = IngestionPipeline(transformations=[SentenceSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)], disable_cache=True)
+        return list(pipeline.run(documents=[source]))
+
+    @staticmethod
+    async def _parse(path: Path) -> str:
+        """Cancelling waits for the thread: it has the file open, which on Windows can then be neither replaced nor removed."""
+        parsing = asyncio.ensure_future(asyncio.to_thread(parse, path))
+        try:
+            return await asyncio.shield(parsing)
+        except asyncio.CancelledError:
+            await asyncio.wait([parsing])
+            parsing.exception()  # nobody wants it any more, and unread it would be logged as lost
+            raise
 
     async def _ingest(self, doc: Document) -> None:
         try:
             folder = self._folder(doc.user_id)
             await self._store.update(doc.id, status="indexing", stage="parsing", done=0, total=0, error=None)
-            text = await asyncio.to_thread(parse, self._file(folder, doc.id, doc.name))
+            text = await self._parse(self._file(folder, doc.id, doc.name))
+            source = SourceDocument(text=text, doc_id=doc.id, metadata={"file_name": doc.name})
+            async with self._lock(doc.user_id):
+                unchanged = doc.indexed and await asyncio.to_thread(self._stored_hash, folder, doc.id) == source.hash
+            if unchanged:
+                await self._store.update(doc.id, status="ready", stage=None)
+                return
             await self._store.update(doc.id, stage="chunking")
-            nodes = await asyncio.to_thread(self._split, doc, text)
+            nodes = await asyncio.to_thread(self._split, source)
             await self._store.update(doc.id, stage="embedding", total=len(nodes))
             for start in range(0, len(nodes), EMBED_BATCH):
                 batch = nodes[start : start + EMBED_BATCH]
                 vectors = await self._embed_model.aget_text_embedding_batch([n.get_content(metadata_mode=MetadataMode.EMBED) for n in batch])
                 for node, vector in zip(batch, vectors):
-                    node.embedding = vector
+                    node.embedding = _unit(vector)
                 await self._store.update(doc.id, done=start + len(batch))
             await self._store.update(doc.id, stage="writing")
-            async with self._lock(doc.user_id):
-                index = self._load(folder) or self._fresh()
-                index.insert_nodes(nodes)  # the nodes carry their vectors already, so this does not call the embedding service
-                self._persist(index, folder)
+            await self._to_the_end(self._commit(doc, folder, source, nodes))
             await self._store.update(doc.id, status="ready", stage=None)
         except IndexingFailed as err:
             await self._store.update(doc.id, status="failed", stage=None, error=str(err))
@@ -219,49 +388,59 @@ class Knowledge:
             # Only the type: a library's own text can echo the service address and the key.
             await self._store.update(doc.id, status="failed", stage=None, error=f"indexing failed: {type(err).__name__}")
 
-    async def _remove(self, user_id: str, doc: Document) -> None:
-        task = self._tasks.get(doc.id)
-        if task:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        folder = self._folder(user_id)
-        async with self._lock(user_id):
-            index = self._load(folder)
-            if index is not None:
-                index.delete_ref_doc(doc.id, delete_from_docstore=True)
-                self._persist(index, folder)
-        self._file(folder, doc.id, doc.name).unlink(missing_ok=True)
-        await self._store.delete(doc.id)
+    async def _to_the_end[T](self, change: Coroutine[Any, Any, T]) -> T:
+        """Runs a change that cancelling the caller must not cut short: a lock would be released while a thread is still writing, or a document left half updated."""
+        task = asyncio.create_task(change)
+        self._commits.add(task)
+        task.add_done_callback(self._commits.discard)
+        return await asyncio.shield(task)
+
+    async def _commit(self, doc: Document, folder: Path, source: SourceDocument, nodes: list[BaseNode]) -> None:
+        async with self._lock(doc.user_id):
+            await asyncio.to_thread(self._write, folder, source, nodes)
+            await self._store.update(doc.id, indexed=1)
 
     async def delete(self, user_id: str, doc_id: str) -> None:
-        await self._remove(user_id, await self._get(user_id, doc_id))
+        await self._to_the_end(self._delete(user_id, doc_id))
+
+    async def _delete(self, user_id: str, doc_id: str) -> None:
+        async with self._admin_lock(user_id):
+            doc = await self._get(user_id, doc_id)
+            await self._stop(doc.id)
+            folder = self._folder(user_id)
+            async with self._lock(user_id):
+                await asyncio.to_thread(self._erase, folder, doc.id)
+            path = self._file(folder, doc.id, doc.name)
+            path.unlink(missing_ok=True)
+            path.with_name(f"{path.name}.tmp").unlink(missing_ok=True)  # left by an upload the process did not live through
+            await self._store.delete(doc.id)
 
     async def retry(self, user_id: str, doc_id: str) -> Document:
-        doc = await self._get(user_id, doc_id)
-        if doc.status != "failed":
-            raise NotRetryable(doc_id)
-        await self._store.update(doc_id, status="pending", stage=None, done=0, total=0, error=None)
-        doc = await self._get(user_id, doc_id)
-        if doc.id not in self._tasks:  # a second retry that got here while the first was updating must not index it twice
+        async with self._admin_lock(user_id):
+            doc = await self._get(user_id, doc_id)
+            if doc.status != "failed":
+                raise NotRetryable(doc_id)
+            await self._store.update(doc_id, status="pending", stage=None, done=0, total=0, error=None)
+            doc = await self._get(user_id, doc_id)
             self._start(doc)
         return doc
 
     async def search(self, user_id: str, query: str) -> str:
         folder = self._folder(user_id)
+        if not any(doc.indexed for doc in await self._store.documents(user_id)):
+            return NO_DOCUMENTS
         try:
+            vector = _unit(await self._embed_model.aget_query_embedding(query))
             async with self._lock(user_id):
-                index = self._load(folder)
-            if index is None or not index.ref_doc_info:
-                return NO_DOCUMENTS
-            hits = await index.as_retriever(similarity_top_k=TOP_K).aretrieve(query)
+                hits = await asyncio.to_thread(self._query, folder, vector)
         except Exception as err:
             logger.warning("knowledge search failed", exc_info=True)
             raise RuntimeError(f"search failed: {type(err).__name__}") from None
         if not hits:
             return NO_HITS
         return "\n\n".join(
-            f"[{n}] {hit.node.metadata.get('file_name', 'unknown')} (similarity {hit.score or 0:.2f})\n{hit.node.get_content()}"
-            for n, hit in enumerate(hits, 1)
+            f"[{n}] {node.metadata.get('file_name', 'unknown')} (similarity {score:.2f})\n{node.get_content()}"
+            for n, (node, score) in enumerate(hits, 1)
         )
 
     def tool_for(self, user_id: str) -> BaseTool:
@@ -271,7 +450,8 @@ class Knowledge:
         return StructuredTool.from_function(coroutine=search, name="KnowledgeSearch", description=TOOL_DESCRIPTION, args_schema=KnowledgeQuery)
 
     async def close(self) -> None:
-        tasks = list(self._tasks.values())
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        while self._tasks or self._commits:  # an upload still under way can start another task
+            tasks = list(self._tasks.values())
+            for task in tasks:
+                self._cancel(task)
+            await asyncio.gather(*tasks, *self._commits, return_exceptions=True)

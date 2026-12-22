@@ -21,6 +21,7 @@ dependencies = [
     "langchain-aws>=1.10.4",
     "boto3>=1.44.9",
     "nacos-sdk-python>=3.2,<4",
+    "llama-index-vector-stores-lancedb>=0.7,<0.8",
 ]
 
 [project.scripts]
