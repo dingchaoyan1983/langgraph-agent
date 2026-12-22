@@ -38,6 +38,7 @@ from .knowledge import DocumentNotFound, InvalidDocument, KnowledgeDisabled, Not
 from .mcp_config import ServerExists
 from .mcp_oauth import AuthFailed
 from .models import make_embed_model, make_guard_model, make_model
+from .nacos_sync import make_config_sync, synced
 from .sessions import InvalidCursor
 from .stt import InvalidAudio, TranscriptionFailed, make_transcriber
 from .ui_stream import BadMessage, encode, history, session_json, user_message
@@ -510,12 +511,14 @@ class Server(uvicorn.Server):
 
 
 async def serve(args: argparse.Namespace) -> None:
-    def engine_factory():
-        return Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), embed_model=make_embed_model(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=f"{args.public_url}/oauth/callback")
+    # The Nacos settings go into the environment first: the models and the transcriber read it when they are made.
+    async with synced(make_config_sync(ROOT)):
+        def engine_factory():
+            return Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), embed_model=make_embed_model(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=f"{args.public_url}/oauth/callback")
 
-    # Open streams must not hold the shutdown: the Runs behind them go on without a subscriber anyway.
-    config = uvicorn.Config(create_app(engine_factory, transcribe=make_transcriber()), host=args.host, port=args.port, timeout_graceful_shutdown=5)
-    await Server(config).serve()
+        # Open streams must not hold the shutdown: the Runs behind them go on without a subscriber anyway.
+        config = uvicorn.Config(create_app(engine_factory, transcribe=make_transcriber()), host=args.host, port=args.port, timeout_graceful_shutdown=5)
+        await Server(config).serve()
 
 
 def run(argv: list[str]) -> None:

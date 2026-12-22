@@ -20,6 +20,7 @@ dependencies = [
     "docx2txt>=0.9",
     "langchain-aws>=1.10.4",
     "boto3>=1.44.9",
+    "nacos-sdk-python>=3.2,<4",
 ]
 
 [project.scripts]

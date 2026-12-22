@@ -33,6 +33,10 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 | `LG_STT_LANGUAGE` | `zh-CN` | 仅 `transcribe`：说话的语言，取值 `en`、`es`、`fr`、`it`、`de`、`ja`、`pt`、`ko`、`zh-CN`、`zh-TW`、`zh-HK`（不是 `zh`），写错启动会报错。 |
 | `LG_STT_REGION` | 同 `AWS_REGION` | 仅 `transcribe`：Transcribe 的区域，没设时依次用 `AWS_REGION`、boto3 的 `AWS_DEFAULT_REGION`、AWS profile 里的区域，都没有则启动报 `NoRegionError`。它的同步 API 只在部分区域有（见下文“使用 Amazon Bedrock”），Bedrock 所在区域没有时用它另指。 |
 | `LG_ROOT` | `./agent-data` | CLI 和 HTTP 服务读取配置、Skill 和用户工作区的数据目录。SQLite 仍使用当前工作目录下的 `sessions.db`。 |
+| `LG_NACOS_ADDR` | 无 | Nacos 服务地址，如 `127.0.0.1:8848`；不设则不启用 Nacos，见[Nacos 中心配置](#nacos-中心配置)。 |
+| `LG_NACOS_NAMESPACE` | `public` | Nacos 命名空间。 |
+| `LG_NACOS_GROUP` | `DEFAULT_GROUP` | Nacos 分组。 |
+| `LG_NACOS_USERNAME`、`LG_NACOS_PASSWORD` | 无 | Nacos 账号密码；要么都设，要么都不设。Nacos 3.x 默认开启鉴权。 |
 | `LG_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8765/callback` | 终端交互模式的 MCP OAuth 回调地址；HTTP 服务不用它。 |
 | `LG_PUBLIC_URL` | `http://127.0.0.1:<后端端口>` | 浏览器能访问的 HTTP 服务地址；MCP OAuth 回调为 `{地址}/oauth/callback`。`--public-url` 优先。 |
 | `LG_ENV_FILE` | `.env` | `scripts/serve.sh` 和 `scripts/dev.sh` 读取并导出的 Bash 配置文件，默认从仓库根目录读取。 |
@@ -106,6 +110,52 @@ LG_MODEL_TIMEOUT=1200                # 长思考时调大，默认 60 秒
 | `users/<user_id>/knowledge/` | 用户知识库的原文件（`files/`）和向量索引（`index/`），不是配置文件；文档的状态在 `sessions.db` 的 `documents` 表。 |
 
 通过 Python 嵌入时，运行步数、超时和附件上限由 `Engine.open(...)` 参数配置，不是环境变量，见[引擎事件流](#引擎事件流约定)和[附件说明](#session-与附件)。
+
+设置了 `LG_NACOS_ADDR` 时，`global/shell.json`、`global/topics.md`、`global/refusal.md` 和 `global/mcp.json` 由 Nacos 的 `bv_agent_` 配置写入，见[Nacos 中心配置](#nacos-中心配置)。
+
+## Nacos 中心配置
+
+设置了 `LG_NACOS_ADDR`，`lgagent serve` 会读取 Nacos 里的四份配置。前三份同步成 `LG_ROOT/global/` 下的文件，Nacos 里一改就即时更新；环境变量那份只在启动时读：
+
+| Data ID | 对应的文件 |
+|---|---|
+| `bv_agent_config.json` | `global/mcp.json` 和 `global/shell.json` |
+| `bv_agent_topics.md` | `global/topics.md` |
+| `bv_agent_refusal.md` | `global/refusal.md` |
+| `bv_agent_env.properties` | 不写文件，启动时进进程环境变量 |
+
+`bv_agent_config.json` 是一个 JSON 对象，`mcp` 一节就是 `mcp.json` 的内容，`shell` 一节就是 `shell.json` 的内容；缺一节等于没配置它，JSON 不合法时整份忽略：
+
+```json
+{"mcp": {"docs": {"transport": "streamable_http", "url": "https://mcp.example.com/mcp"}}, "shell": {"allowlist": ["pwd", "ls"]}}
+```
+
+- **Nacos 为准**：启用后这四个文件以 Nacos 为准，本地同名的手写文件会被覆盖。Nacos 里没有某份（不存在、被删或内容为空）时：之前由同步写入的文件会被删掉，本地手写、同步没写过的文件保持不动。
+- **何时生效**：改动只影响之后开始的 Run，进行中的 Run 不受影响。
+- **连不上 Nacos**：服务照常启动，沿用本地文件，日志里有警告，每 30 秒重试一次；连上之后断线由 SDK 自己重连。启动时连不上，SDK 会让启动多等约 9 秒。账号密码被拒时，警告里会指明是鉴权问题。
+- **端口**：同步走 gRPC，端口是 HTTP 端口加 1000（默认 `8848` 对应 `9848`），Docker 和安全组都要放行。Nacos 2.5.5 和 3.3.1 都用 `8848` 作为 `LG_NACOS_ADDR` 的端口。
+- **不在其中**：用户个人的 `mcp.json` 和 Skill 不走 Nacos；终端模式（不带 `serve` 的 `lgagent`）也不连 Nacos，只读本地文件。
+- SDK 的缓存和日志在 `LG_ROOT/.nacos/` 下，`managed.json` 记录哪些文件是同步写入的，不要手改。
+- 已在 Nacos 2.5.5 和 3.3.1 上验证；命名空间用默认的 `public` 即可，SDK 在 2.x 上会把它当作空 ID 的公共命名空间。
+
+### 环境变量和密钥
+
+`bv_agent_env.properties` 每行一个 `KEY=value`，`#` 开头是注释。只接受下面这些键，其他键忽略并告警：
+
+| 类别 | 键 |
+|---|---|
+| 通用 | `LG_PROVIDER`、`LG_MODEL_TIMEOUT` |
+| 模型 | `LG_MODEL`、`LG_GUARD_MODEL` |
+| 知识库 | `LG_EMBED_MODEL` |
+| `openai` | `LG_BASE_URL`、`DMXAPI_API_KEY` |
+| `bedrock` | `LG_REASONING_EFFORT`、`AWS_REGION`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_BEARER_TOKEN_BEDROCK` |
+| 语音输入 | `LG_STT_PROVIDER`、`LG_STT_MODEL`、`LG_STT_LANGUAGE`、`LG_STT_REGION` |
+
+- 只在启动时读一次，改了要重启。启动时没连上 Nacos、之后才连上，也要重启。
+- 真实环境变量优先于 Nacos；值为空的键忽略。
+- 文件是平铺的，各个模型名只有一个值，要和 `LG_PROVIDER` 匹配。
+- 换 `LG_EMBED_MODEL` 后旧向量不兼容：要在界面里删掉所有文档再重新上传，只改 Nacos 并重启会悄悄检索不准。
+- 密钥在 Nacos 和 `LG_ROOT/.nacos/cache` 里是明文。用 Nacos 的权限控制限制访问，云上可改用实例角色。
 
 ## 引擎事件流（约定）
 
@@ -246,6 +296,7 @@ curl http://127.0.0.1:8000/health
 - 服务不做认证，只信任 `X-User-Id`，所以 compose 只把端口绑到 `127.0.0.1`。部署在内网，由 gateway 注入当前登录用户的 `X-User-Id`。
 - MCP OAuth 的回调是 `{LG_PUBLIC_URL}/oauth/callback`：上云后把 `LG_PUBLIC_URL` 设成 gateway 的对外地址，并让 gateway 放行 `/oauth/callback`（不带登录态也能访问）。
 - 容器以非 root 用户运行。用户之间在同一个容器里，隔离只靠每人一个工作区目录和命令的环境变量白名单，不是沙箱。
+- 用 Nacos 时，容器里的 `LG_NACOS_ADDR` 不能写 `127.0.0.1`：Nacos 在宿主机上就写 `host.docker.internal:8848`，并放行 `9848`。
 
 ## HTTP 服务
 
