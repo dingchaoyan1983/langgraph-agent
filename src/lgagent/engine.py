@@ -27,6 +27,7 @@ from .attachments import (
     clean_name,
     reference,
 )
+from .bedrock_knowledge import INLINE_LIMIT, BedrockKnowledge, BedrockTarget
 from .catalog import Catalog, McpStatus, personal_dir
 from .compaction import summarize, summary_message, window
 from .documents import Document, DocumentStore
@@ -201,8 +202,11 @@ class Engine:
         embed_model: BaseEmbedding | None = None,
         max_documents: int = 100,
         max_document_bytes: int = 20 * 1024 * 1024,
+        bedrock_kb: BedrockTarget | None = None,
     ) -> AsyncIterator["Engine"]:
         root_path = Path(root) if root else None
+        if bedrock_kb is not None:
+            max_document_bytes = min(max_document_bytes, INLINE_LIMIT)
         async with AsyncSqliteSaver.from_conn_string(db_path) as saver:
             graph = build_graph(
                 model,
@@ -220,13 +224,16 @@ class Engine:
             attachments = AttachmentStore(saver.conn, saver.lock)
             await attachments.setup()
             knowledge = None
-            if root_path and embed_model is not None:
+            if root_path and (bedrock_kb is not None or embed_model is not None):
                 documents = DocumentStore(saver.conn, saver.lock)
                 await documents.setup()
                 await documents.fail_unfinished()
-                knowledge = Knowledge(
-                    documents, embed_model, partial(personal_dir, root_path), max_documents=max_documents, max_document_bytes=max_document_bytes
-                )
+                folder_of = partial(personal_dir, root_path)
+                limits = {"max_documents": max_documents, "max_document_bytes": max_document_bytes}
+                if bedrock_kb is not None:
+                    knowledge = BedrockKnowledge(documents, bedrock_kb, folder_of, **limits)
+                else:
+                    knowledge = Knowledge(documents, embed_model, folder_of, **limits)
             pool = McpPool(allow_private_urls=allow_private_urls, credentials=credentials, redirect_uri=oauth_redirect_uri)
             catalog = Catalog(root_path, pool, credentials, knowledge)
             engine = cls(graph, saver, catalog, sessions, attachments, max_steps, run_timeout, max_attachments, max_attachment_bytes, model, guard_model or model, root_path, knowledge, max_document_bytes)

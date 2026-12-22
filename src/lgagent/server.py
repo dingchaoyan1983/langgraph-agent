@@ -17,6 +17,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
 from .attachments import Attachment, AttachmentNotFound, InvalidAttachment
+from .bedrock_knowledge import bedrock_target_from_env
 from .catalog import InvalidServer, NoPersonalServer, UnknownServer
 from .cli import DB_PATH, ROOT
 from .documents import DocumentExists
@@ -514,7 +515,7 @@ async def serve(args: argparse.Namespace) -> None:
     # The Nacos settings go into the environment first: the models and the transcriber read it when they are made.
     async with synced(make_config_sync(ROOT)):
         def engine_factory():
-            return Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), embed_model=make_embed_model(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=f"{args.public_url}/oauth/callback")
+            return Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), embed_model=make_embed_model(), bedrock_kb=bedrock_target_from_env(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=f"{args.public_url}/oauth/callback")
 
         # Open streams must not hold the shutdown: the Runs behind them go on without a subscriber anyway.
         config = uvicorn.Config(create_app(engine_factory, transcribe=make_transcriber()), host=args.host, port=args.port, timeout_graceful_shutdown=5)

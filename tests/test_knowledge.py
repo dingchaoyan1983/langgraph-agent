@@ -505,3 +505,25 @@ async def test_closing_while_a_parsed_document_is_deleted_still_deletes_it(kb, m
     await kb.close()
     await deleting
     assert await kb.documents(USER) == []
+
+
+async def test_a_local_upload_forgets_which_version_bedrock_had(kb):
+    doc = await kb.add(USER, "apples.txt", b"apple pie")
+    await settled(kb, doc.id)
+    await kb._store.update(doc.id, remote_current="v1", remote_all="v1")
+    await kb.add(USER, "apples.txt", b"banana bread")
+    done = await settled(kb, doc.id)
+    assert (done.remote_current, done.remote_all) == (None, "v1")
+
+
+async def test_a_table_from_before_bedrock_gets_the_new_columns():
+    async with aiosqlite.connect(":memory:") as conn:
+        await conn.execute(
+            "CREATE TABLE documents (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, status TEXT NOT NULL, "
+            "stage TEXT, done INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, error TEXT, created_at REAL NOT NULL, "
+            "updated_at REAL NOT NULL, indexed INTEGER NOT NULL DEFAULT 0, UNIQUE (user_id, name))"
+        )
+        store = DocumentStore(conn, asyncio.Lock())
+        await store.setup()
+        doc = await store.add("d1", USER, "a.txt", 1)
+    assert (doc.remote_current, doc.remote_all) == (None, "")

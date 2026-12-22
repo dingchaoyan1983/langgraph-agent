@@ -375,3 +375,9 @@ async def test_synced_starts_before_the_block_and_stops_after_it_even_when_it_fa
 async def test_synced_without_a_sync_just_runs_the_block():
     async with synced(None):
         pass
+
+
+def test_the_bedrock_knowledge_base_ids_come_from_nacos():
+    environ = {}
+    apply_environment("LG_BEDROCK_KB_ID=k\nLG_BEDROCK_DATA_SOURCE_ID=d\n", environ)
+    assert environ == {"LG_BEDROCK_KB_ID": "k", "LG_BEDROCK_DATA_SOURCE_ID": "d"}

@@ -67,7 +67,7 @@ export function KnowledgePanel({ api, pollMs = POLL_MS }: { api: KnowledgeApi; p
     await refresh();
   };
 
-  if (disabled) return <p className="muted">知识库未启用（服务端没有配置 LG_EMBED_MODEL）。</p>;
+  if (disabled) return <p className="muted">知识库未启用（服务端没有配置 LG_EMBED_MODEL 或 Bedrock 知识库）。</p>;
 
   return (
     <>

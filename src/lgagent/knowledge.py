@@ -60,7 +60,7 @@ class IndexingFailed(Exception):
 
 
 class KnowledgeDisabled(Exception):
-    """No embedding model or no data folder, so there is no knowledge base."""
+    """Neither an embedding model nor a Bedrock knowledge base, or no data folder, so there is no knowledge base."""
 
 
 class DocumentNotFound(Exception):
@@ -348,21 +348,21 @@ class Knowledge:
         return list(pipeline.run(documents=[source]))
 
     @staticmethod
-    async def _parse(path: Path) -> str:
-        """Cancelling waits for the thread: it has the file open, which on Windows can then be neither replaced nor removed."""
-        parsing = asyncio.ensure_future(asyncio.to_thread(parse, path))
+    async def _in_thread[T](call: Callable[..., T], *args, **kwargs) -> T:
+        """Cancelling waits for the thread: what it does (a file held open, which on Windows can then be neither replaced nor removed, or a request under way) must be over before anything else touches the document."""
+        running = asyncio.ensure_future(asyncio.to_thread(call, *args, **kwargs))
         try:
-            return await asyncio.shield(parsing)
+            return await asyncio.shield(running)
         except asyncio.CancelledError:
-            await asyncio.wait([parsing])
-            parsing.exception()  # nobody wants it any more, and unread it would be logged as lost
+            await asyncio.wait([running])
+            running.exception()  # nobody wants it any more, and unread it would be logged as lost
             raise
 
     async def _ingest(self, doc: Document) -> None:
         try:
             folder = self._folder(doc.user_id)
             await self._store.update(doc.id, status="indexing", stage="parsing", done=0, total=0, error=None)
-            text = await self._parse(self._file(folder, doc.id, doc.name))
+            text = await self._in_thread(parse, self._file(folder, doc.id, doc.name))
             source = SourceDocument(text=text, doc_id=doc.id, metadata={"file_name": doc.name})
             async with self._lock(doc.user_id):
                 unchanged = doc.indexed and await asyncio.to_thread(self._stored_hash, folder, doc.id) == source.hash
@@ -398,18 +398,22 @@ class Knowledge:
     async def _commit(self, doc: Document, folder: Path, source: SourceDocument, nodes: list[BaseNode]) -> None:
         async with self._lock(doc.user_id):
             await asyncio.to_thread(self._write, folder, source, nodes)
-            await self._store.update(doc.id, indexed=1)
+            await self._store.update(doc.id, indexed=1, remote_current=None)  # what Bedrock had is older than this
 
     async def delete(self, user_id: str, doc_id: str) -> None:
         await self._to_the_end(self._delete(user_id, doc_id))
+
+    async def _remove(self, folder: Path, doc: Document) -> None:
+        """Takes the document out of the index."""
+        async with self._lock(doc.user_id):
+            await asyncio.to_thread(self._erase, folder, doc.id)
 
     async def _delete(self, user_id: str, doc_id: str) -> None:
         async with self._admin_lock(user_id):
             doc = await self._get(user_id, doc_id)
             await self._stop(doc.id)
             folder = self._folder(user_id)
-            async with self._lock(user_id):
-                await asyncio.to_thread(self._erase, folder, doc.id)
+            await self._remove(folder, doc)
             path = self._file(folder, doc.id, doc.name)
             path.unlink(missing_ok=True)
             path.with_name(f"{path.name}.tmp").unlink(missing_ok=True)  # left by an upload the process did not live through

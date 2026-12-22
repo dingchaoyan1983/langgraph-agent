@@ -7,6 +7,7 @@ import sys
 from langgraph.errors import GraphRecursionError
 
 from . import events
+from .bedrock_knowledge import bedrock_target_from_env
 from .catalog import McpStatus, UnknownServer
 from .engine import Engine, InvalidSessionId, InvalidUserId, NothingToResume, WrongUser
 from .events import MCP_NEEDS_AUTH, TASK_LIFECYCLE, TOPIC_BLOCKED
@@ -148,7 +149,7 @@ async def trace(engine: Engine, session_id: str, user_id: str, subagent_id: str)
 
 async def main(session_id: str, user_id: str) -> None:
     watch = False
-    async with Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), embed_model=make_embed_model(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=REDIRECT_URI) as engine:
+    async with Engine.open(DB_PATH, make_model(), guard_model=make_guard_model(), embed_model=make_embed_model(), bedrock_kb=bedrock_target_from_env(), root=ROOT, allow_private_urls=True, oauth_redirect_uri=REDIRECT_URI) as engine:
         try:
             if await engine.interrupted(session_id, user_id=user_id):
                 print("! The last run was interrupted. /resume continues it; sending a message abandons it.")

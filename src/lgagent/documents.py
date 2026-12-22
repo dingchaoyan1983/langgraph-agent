@@ -17,11 +17,13 @@ CREATE TABLE IF NOT EXISTS documents (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     indexed INTEGER NOT NULL DEFAULT 0,
+    remote_current TEXT,
+    remote_all TEXT NOT NULL DEFAULT '',
     UNIQUE (user_id, name)
 )
 """
-COLUMNS = "id, user_id, name, size, status, stage, done, total, error, created_at, updated_at, indexed"
-UPDATABLE = {"size", "status", "stage", "done", "total", "error", "indexed"}
+COLUMNS = "id, user_id, name, size, status, stage, done, total, error, created_at, updated_at, indexed, remote_current, remote_all"
+UPDATABLE = {"size", "status", "stage", "done", "total", "error", "indexed", "remote_current", "remote_all"}
 
 
 class DocumentExists(Exception):
@@ -42,6 +44,8 @@ class Document:
     created_at: float
     updated_at: float
     indexed: int  # 1 once a version of it is searchable, whatever became of the latest one
+    remote_current: str | None  # the version in the Bedrock knowledge base that is searched
+    remote_all: str  # every version that may still be in there, space separated
 
     def as_dict(self) -> dict:
         return {
@@ -68,12 +72,16 @@ class DocumentStore:
         async with self._lock:
             await self._conn.execute(SCHEMA)
             cursor = await self._conn.execute("PRAGMA table_info(documents)")
-            if "indexed" not in {row[1] for row in await cursor.fetchall()}:
+            columns = {row[1] for row in await cursor.fetchall()}
+            if "indexed" not in columns:
                 # The table is from before LanceDB: what it calls ready has its vectors in a format nothing reads now.
                 await self._conn.execute("ALTER TABLE documents ADD COLUMN indexed INTEGER NOT NULL DEFAULT 0")
                 await self._conn.execute(
                     "UPDATE documents SET status = 'failed', stage = NULL, error = 'the index format changed, retry to index it again' WHERE status = 'ready'"
                 )
+            if "remote_all" not in columns:
+                await self._conn.execute("ALTER TABLE documents ADD COLUMN remote_current TEXT")
+                await self._conn.execute("ALTER TABLE documents ADD COLUMN remote_all TEXT NOT NULL DEFAULT ''")
             await self._conn.commit()
 
     async def add(self, doc_id: str, user_id: str, name: str, size: int) -> Document:

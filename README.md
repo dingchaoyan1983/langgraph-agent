@@ -27,7 +27,8 @@ uv run pytest                 # 测试使用 FakeModel，不需要 key 和网络
 | `AWS_PROFILE`、`AWS_CA_BUNDLE` | 无 | 仅 `bedrock`：AWS 标准变量，指定 profile 名；公司网络拦截 TLS 时指定网关根证书 PEM。 |
 | `LG_MODEL_TIMEOUT` | `60` | 单次模型请求超时，单位为秒。 |
 | `LG_GUARD_MODEL` | 同 `LG_MODEL` | 话题检查模型；有图片附件时需要支持图片输入。 |
-| `LG_EMBED_MODEL` | 无 | 知识库的 embedding 模型名，没有默认值；不设则没有知识库，见[知识库](#知识库)。`LG_PROVIDER=openai` 时是 `LG_BASE_URL` 服务上的模型（如 `qwen3.7-text-embedding`），经 `DMXAPI_API_KEY` 调用；`bedrock` 时是 Bedrock 嵌入模型 ID（如 `amazon.titan-embed-text-v2:0`），区域与凭证同对话模型，不需要 `DMXAPI_API_KEY`。 |
+| `LG_EMBED_MODEL` | 无 | 知识库的 embedding 模型名，没有默认值；不设且没有配置下面的 Bedrock 知识库时没有知识库，见[知识库](#知识库)。`LG_PROVIDER=openai` 时是 `LG_BASE_URL` 服务上的模型（如 `qwen3.7-text-embedding`），经 `DMXAPI_API_KEY` 调用；`bedrock` 时是 Bedrock 嵌入模型 ID（如 `amazon.titan-embed-text-v2:0`），区域与凭证同对话模型，不需要 `DMXAPI_API_KEY`。 |
+| `LG_BEDROCK_KB_ID`、`LG_BEDROCK_DATA_SOURCE_ID` | 无 | 两个一起设，知识库改用 Bedrock Managed Knowledge Base（Custom 数据源），不再需要 `LG_EMBED_MODEL`，见[知识库](#知识库)。 |
 | `LG_STT_PROVIDER` | 跟随 `LG_PROVIDER` | 语音输入怎么转写：`model`（对话模型，走 `LG_BASE_URL` 的 `/chat/completions`）或 `transcribe`（Amazon Transcribe 同步 API）。没设时 `LG_PROVIDER=bedrock` 用 `transcribe`，否则用 `model`；`LG_PROVIDER=bedrock` 时不能选 `model`，启动会报错。 |
 | `LG_STT_MODEL` | `qwen3.8-omni-flash` | 仅 `model`：转写用的对话模型；走 `LG_BASE_URL` 的 `/chat/completions`，要能接收 `input_audio`。 |
 | `LG_STT_LANGUAGE` | `zh-CN` | 仅 `transcribe`：说话的语言，取值 `en`、`es`、`fr`、`it`、`de`、`ja`、`pt`、`ko`、`zh-CN`、`zh-TW`、`zh-HK`（不是 `zh`），写错启动会报错。 |
@@ -146,7 +147,7 @@ LG_MODEL_TIMEOUT=1200                # 长思考时调大，默认 60 秒
 |---|---|
 | 通用 | `LG_PROVIDER`、`LG_MODEL_TIMEOUT` |
 | 模型 | `LG_MODEL`、`LG_GUARD_MODEL` |
-| 知识库 | `LG_EMBED_MODEL` |
+| 知识库 | `LG_EMBED_MODEL`、`LG_BEDROCK_KB_ID`、`LG_BEDROCK_DATA_SOURCE_ID` |
 | `openai` | `LG_BASE_URL`、`DMXAPI_API_KEY` |
 | `bedrock` | `LG_REASONING_EFFORT`、`AWS_REGION`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_BEARER_TOKEN_BEDROCK` |
 | 语音输入 | `LG_STT_PROVIDER`、`LG_STT_MODEL`、`LG_STT_LANGUAGE`、`LG_STT_REGION` |
@@ -273,14 +274,18 @@ agent-data/
 
 每个用户有一个只属于自己的知识库（术语见 `CONTEXT.md`），用户往里放文档，Agent 用只读工具 `KnowledgeSearch(query)` 检索。为什么在进程内用 LlamaIndex 自建，见 `docs/adr/0006-in-process-llamaindex-knowledge-base.md`。
 
-- **启用**：设了 `LG_EMBED_MODEL` 才启用，并且要有数据目录（`serve` 和终端默认就有 `LG_ROOT=./agent-data`）；否则 `KnowledgeSearch` 不注册，下面的 `/knowledge` 接口返回 503。通过 Python 嵌入时用 `Engine.open(embed_model=, max_documents=100, max_document_bytes=20MB)`。
+- **启用**：设了 `LG_EMBED_MODEL`（本地后端）或下面 Bedrock 后端的两个变量才启用，并且要有数据目录（`serve` 和终端默认就有 `LG_ROOT=./agent-data`）；否则 `KnowledgeSearch` 不注册，下面的 `/knowledge` 接口返回 503。通过 Python 嵌入时用 `Engine.open(embed_model=, bedrock_kb=, max_documents=100, max_document_bytes=20MB)`。
 - **嵌入模型**：`LG_PROVIDER=bedrock` 时，`LG_EMBED_MODEL` 填 Bedrock 嵌入模型 ID，经 `langchain-aws` 的 `BedrockEmbeddings` 调用；调用身份要有 `bedrock:InvokeModel`。已验证的只有 `amazon.titan-embed-text-v2:0`：真实调用确认输出 1024 维，中文文档入库和检索可用；上下文 8K 来自 Bedrock 模型卡，没有单独验证。Cohere Embed（如 `cohere.embed-multilingual-v3`）可以配置但没有验证：它们走 AWS Marketplace 订阅，v3 的上下文只有 512 token，而我们的片段是 512 token 再加文件名等元数据，可能超长。
 - **更换嵌入模型**：每个模型用自己的索引目录。换了模型并重启后，旧文档检索不到，重新上传同名文件（内容没变也会重新计算）即可；旧模型的索引在下一次入库或删除时移除。
-- **文档**：txt、md、pdf（要有文字层）、docx，按内容校验；单个最多 20MB，每个用户最多 100 份。名字去掉目录；同名上传是更新这份文档（文档 id 不变；内容没变就直接是 `ready`，不重新计算向量）。扫描件和图片没有 OCR，入库时失败（`no text could be extracted from the document`）。
+- **文档**：txt、md、pdf（要有文字层）、docx，按内容校验；单个最多 20MB（Bedrock 后端 4MB），每个用户最多 100 份。名字去掉目录；同名上传是更新这份文档（文档 id 不变；内容没变就直接是 `ready`，不重新计算向量）。扫描件和图片没有 OCR，入库时失败（`no text could be extracted from the document`）。
 - **入库**：上传立即返回，后台依次解析、切分（LlamaIndex `SentenceSplitter`，512 个 token、重叠 64）、embedding（每 10 个片段一批）、写索引（`IngestionPipeline`，`UPSERTS`）。状态 `pending → indexing → ready / failed`，说的是最新上传的内容；`indexing` 时 `stage` 是 `parsing`、`chunking`、`embedding`、`writing`，`progress` 是 embedding 已完成的片段数和总数；失败时 `error` 是原因，只有我们写的文字或 `indexing failed: <异常类型>`。更新还在入库或失败时，检索到的仍是更新前的内容。进程重启时没完成的文档变成 `failed`（`interrupted by a restart`），用 retry 重新入库。
 - **存放**：原文件在 `users/<user_id>/knowledge/files/<文档 id>.<扩展名>`，索引（LanceDB 向量表和记录内容哈希的 `docstore.json`）在 `users/<user_id>/knowledge/index-<嵌入模型的哈希>/`，状态在 `sessions.db` 的 `documents` 表。LanceDB 是嵌入式的，一个数据目录只能给一个进程用。从旧版本升级后，原来 `ready` 的文档变成 `failed`（`the index format changed, retry to index it again`），点重试即可。
 - **检索**：`KnowledgeSearch` 取最相似的 5 个片段，每个是 `[n] 文件名 (similarity 0.83)` 加整个片段；纯向量，不重排，不设相似度阈值。没有任何入库成功过的文档时（没上传过、都删光了，或只有还没成功过的文档）返回 `The knowledge base has no documents.`，有文档但没有命中时返回 `No relevant passages found in the knowledge base.`；检索出错是工具错误 `search failed: <异常类型>`，不会当作没有命中。主 Agent 和 Subagent 都有这个工具，种类是 `builtin`。
 - **限制**：删除文档不清除旧对话里已有的检索结果和引用；话题限制只检查用户消息，不检查检索内容；没有 OCR、重排、混合检索和结构化的来源链接；文档片段会发给 embedding 服务，命中片段会随工具消息发给回答模型；终端 CLI 能检索，但上传只有 HTTP 接口。
+- **Bedrock 后端**：设了 `LG_BEDROCK_KB_ID` 和 `LG_BEDROCK_DATA_SOURCE_ID` 就启用（见 `docs/adr/0009-knowledge-base-can-run-on-bedrock.md`）。上面的嵌入模型、入库和检索说明只适用于本地后端。区别：单个文档最多 4MB，扫描件能否解析没有验证；解析、切分、向量化、混合检索和重排都由 Bedrock 做；检索结果不带相似度；状态里 `indexing` 的 `stage` 一直是 `parsing`。
+  - 调用身份要有该知识库上的 `bedrock:Retrieve`、`bedrock:StartIngestionJob`、`bedrock:IngestKnowledgeBaseDocuments`、`bedrock:GetKnowledgeBaseDocuments`、`bedrock:DeleteKnowledgeBaseDocuments`。
+  - 所有用户共用一个知识库，靠服务端的 `user_id` 过滤隔离；能直接访问这个知识库的人能看到所有人的文档。
+  - 切换后端后旧文档检索不到，要重新上传。切回本地后删除的文档，在 Bedrock 里仍留有副本。换数据源前先删掉文档，否则旧数据源里的内容不会被删除。
 
 ## 用 Docker 运行
 
@@ -360,7 +365,7 @@ cd playground; pnpm install; pnpm dev # 终端 2：网页，http://localhost:517
 - **停止与续跑**：生成时按钮变成"停止"；Run 被打断（比如引擎重启）后，页面提示"继续"，直接发新消息则放弃它。运行中刷新页面，会重新接上这个 Run（`GET events`），从这个 Run 的开头回放。
 - **MCP 授权**：侧栏列出能用的 MCP 服务，需要授权的有"授权"按钮，会开一个新窗口走授权页；授权服务器把浏览器重定向回引擎的 `/oauth/callback`（默认 `http://127.0.0.1:8000`，浏览器必须访问得到，不然给 `lgagent serve` 配 `--public-url`），页面轮询状态自动更新。回不来时，在等待的 3 分钟内把浏览器最后的地址贴进输入框也可以完成。
 - **附件**：📎 选文件（图片和文本，最多 5 个、每个 5MB，与引擎默认一致），发出后点标签预览或下载；文件是用请求头取回再显示的，不是直接链接。
-- **知识库**：侧栏"知识库"一节：选文件上传（txt、md、pdf、docx，可多选）、列出文档的大小和状态、入库时显示 embedding 进度、失败的可以重试、可以删除。有文档在等待或入库时每 2 秒刷新一次，全部结束后停止。上传的字节进度用 XHR 显示。换用户后是那个用户自己的知识库。服务端没有配置 `LG_EMBED_MODEL` 时这一节提示"知识库未启用"。
+- **知识库**：侧栏"知识库"一节：选文件上传（txt、md、pdf、docx，可多选）、列出文档的大小和状态、入库时显示 embedding 进度、失败的可以重试、可以删除。有文档在等待或入库时每 2 秒刷新一次，全部结束后停止。上传的字节进度用 XHR 显示。换用户后是那个用户自己的知识库。服务端既没有配置 `LG_EMBED_MODEL` 也没有配置 Bedrock 知识库时这一节提示"知识库未启用"。
 - **拦截**：被话题限制拦截的回复带"已拦截"徽标，实时和刷新后都有；`TopicCheckFailed` 显示为"话题检查失败，请重发"。
 
 不需要模型 key 的演示：`uv run python tests/playground_demo.py --port 8000` 起一个用脚本化模型的引擎，再 `pnpm dev`。在页面里发 `tools`（一次调用内置、Skill、MCP 和不存在的工具）、`subagent`、`form`、`slow`（30 秒，用来试"停止"）、`whoami`（授权 `demo` 之后调用它的 OAuth 工具）、`knowledge`（先在页面里上传文档，再发 `knowledge: ……`，演示模型会用整条消息检索；演示的 embedding 只数 apple、banana、cat 三个词，每批等 3 秒，方便看入库过程），其余消息回显（小写）。关键字出现在消息里（包括附件的内容和文件名）就会触发。含 `weather` 或 `天气` 的消息会被话题限制拦截。
